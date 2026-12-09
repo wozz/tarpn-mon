@@ -585,21 +585,23 @@ impl ChatConnection {
 
     /// Called when L4 connection is established
     ///
-    /// Both inbound and outbound connections send the SID immediately.
-    /// The connecting party (outbound) must send SID first per LinBPQ chat protocol.
+    /// Only the called side (inbound) sends a SID. The caller waits for the
+    /// remote's SID and answers it with `*RTL`, which is what LinBPQ's own
+    /// chat does when it links out.
+    ///
+    /// Sending a SID on outbound links is harmful: a LinBPQ chat server
+    /// that does not have us in its node list treats the connection as a
+    /// user login and takes our SID as the reply to "Please enter your
+    /// Name". That has been seen to crash the remote node.
     pub fn on_connected(&mut self) -> Vec<ChatEvent> {
-        let mut events = Vec::new();
+        if self.is_outbound {
+            debug!("Outbound chat link up, waiting for remote SID");
+            return vec![];
+        }
 
-        // Always send our SID - the connecting party sends first, but we send regardless
         let sid = format!("[BPQCHATSERVER-{}]\r", VERSION);
-        debug!(
-            sid = %sid.trim(),
-            is_outbound = self.is_outbound,
-            "Sending SID"
-        );
-        events.push(ChatEvent::Send(sid.into_bytes()));
-
-        events
+        debug!(sid = %sid.trim(), "Sending SID");
+        vec![ChatEvent::Send(sid.into_bytes())]
     }
 
     /// Process incoming bytes from the L4 layer
@@ -1065,6 +1067,20 @@ mod tests {
 
         let events = conn.receive_data(b"OK\r");
         assert!(events.iter().any(|e| matches!(e, ChatEvent::HandshakeComplete)));
+    }
+
+    /// A remote that does not know us reads our first line as a user name,
+    /// so the caller must not send anything before the remote's SID.
+    #[test]
+    fn test_outbound_sends_nothing_on_connect() {
+        let mut conn = ChatConnection::new("TEST4-9", "T4CHAT", true, Some("TEST5-9"));
+        assert!(conn.on_connected().is_empty());
+        assert_eq!(conn.state(), ChatState::WaitingSid);
+
+        // A user login prompt still gets no reply at all
+        let events = conn.receive_data(b"[BPQChatServer-6.0.21.40]\rPlease enter your Name\r>\r");
+        assert!(!events.iter().any(|e| matches!(e, ChatEvent::Send(_))));
+        assert_eq!(conn.state(), ChatState::Closed);
     }
 
     #[test]
