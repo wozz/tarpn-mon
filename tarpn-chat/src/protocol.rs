@@ -34,6 +34,20 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-tarpn");
 /// Request to link as a node
 pub const RTL_COMMAND: &str = "*RTL";
 
+/// The login prompt LinBPQ's chat server gives an ordinary user.
+///
+/// A chat server that does not have our call in its chat node list treats our
+/// connection as a person logging in: it sends its SID followed by this
+/// prompt. Anything we send from then on is taken as typed input - `*RTL`
+/// becomes our "name" and protocol lines become chat text - so on seeing it we
+/// must stop and disconnect rather than carry on with the node handshake.
+const USER_LOGIN_PROMPT: &str = "enter your name";
+
+/// True if the line is the chat server's user login prompt.
+fn is_user_login_prompt(line: &str) -> bool {
+    line.to_lowercase().contains(USER_LOGIN_PROMPT)
+}
+
 /// Read a CR-terminated line from the reader.
 ///
 /// LinBPQ uses `\r` (CR, 0x0D) as the line terminator, not `\n` (LF).
@@ -518,6 +532,13 @@ pub struct ChatConnection {
     buffer: String,
     /// Remote's version string (from SID)
     remote_version: Option<String>,
+    /// Outbound: SID received, *RTL not yet sent.
+    ///
+    /// The reply is held until every line of the chunk that carried the SID
+    /// has been looked at, because LinBPQ sends the SID and its user login
+    /// prompt together. Answering the SID straight away would type `*RTL` into
+    /// a user session before we had seen the prompt that rules it out.
+    rtl_pending: bool,
 }
 
 impl ChatConnection {
@@ -543,6 +564,7 @@ impl ChatConnection {
             state: initial_state,
             buffer: String::new(),
             remote_version: None,
+            rtl_pending: false,
         }
     }
 
@@ -607,7 +629,45 @@ impl ChatConnection {
             events.extend(self.process_line(&line));
         }
 
+        // Answer the SID only now that the whole chunk has been read: if it
+        // also held the user login prompt, the state is Closed and nothing
+        // goes out.
+        if self.rtl_pending {
+            self.rtl_pending = false;
+            if self.state == ChatState::WaitingOk {
+                events.extend(self.rtl_and_keepalive());
+            }
+        }
+
         events
+    }
+
+    /// The outbound reply to the remote's SID: *RTL, then our keepalive.
+    fn rtl_and_keepalive(&self) -> Vec<ChatEvent> {
+        debug!("Sending *RTL");
+        let rtl = format!("{}\r", RTL_COMMAND);
+        let keepalive = Message::Keepalive(KeepaliveMessage {
+            src_node: self.our_node.clone(),
+            dest_node: self.remote_node.clone().unwrap_or_else(|| "*".to_string()),
+            version: Some(VERSION.to_string()),
+        });
+        vec![
+            ChatEvent::Send(rtl.into_bytes()),
+            ChatEvent::Send(keepalive.encode()),
+        ]
+    }
+
+    /// The remote put us at its user login prompt instead of linking.
+    fn refused_as_user(&mut self, line: &str) -> Vec<ChatEvent> {
+        warn!(line = %line, "Remote chat server treated us as a user, not a node");
+        self.state = ChatState::Closed;
+        self.rtl_pending = false;
+        let remote = self.remote_node.as_deref().unwrap_or("remote chat server");
+        vec![ChatEvent::Error(format!(
+            "{} treated us as a user, not a chat node ({:?}) - \
+             our chat call is probably missing from its chat node list",
+            remote, line
+        ))]
     }
 
     /// Process a single CR-delimited line
@@ -632,23 +692,13 @@ impl ChatConnection {
                 self.remote_version = Some(version);
             }
 
-            // Send *RTL
-            let rtl = format!("{}\r", RTL_COMMAND);
-            debug!("Sending *RTL");
-
-            // Send keepalive with our info
-            let keepalive = Message::Keepalive(KeepaliveMessage {
-                src_node: self.our_node.clone(),
-                dest_node: self.remote_node.clone().unwrap_or_else(|| "*".to_string()),
-                version: Some(VERSION.to_string()),
-            });
-
+            // *RTL and our keepalive go out once the rest of this chunk has
+            // been checked for a user login prompt - see receive_data.
             self.state = ChatState::WaitingOk;
-
-            vec![
-                ChatEvent::Send(rtl.into_bytes()),
-                ChatEvent::Send(keepalive.encode()),
-            ]
+            self.rtl_pending = true;
+            vec![]
+        } else if is_user_login_prompt(line) {
+            self.refused_as_user(line)
         } else {
             // Unexpected data before SID - might be error message
             warn!(line = %line, "Unexpected data while waiting for SID");
@@ -668,6 +718,10 @@ impl ChatConnection {
             warn!(line = %line, "Connection refused by remote");
             self.state = ChatState::Closed;
             return vec![ChatEvent::Error(line.to_string())];
+        }
+
+        if is_user_login_prompt(line) {
+            return self.refused_as_user(line);
         }
 
         if line == "OK" {
@@ -932,6 +986,85 @@ mod tests {
         // Should have HandshakeComplete and sent NodeLink
         assert!(events.iter().any(|e| matches!(e, ChatEvent::HandshakeComplete)));
         assert!(events.iter().any(|e| matches!(e, ChatEvent::Send(_))));
+    }
+
+    fn sent_text(events: &[ChatEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                ChatEvent::Send(data) => Some(String::from_utf8_lossy(data).into_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn has_error(events: &[ChatEvent]) -> bool {
+        events.iter().any(|e| matches!(e, ChatEvent::Error(_)))
+    }
+
+    #[test]
+    fn test_outbound_sends_rtl_after_sid() {
+        let mut conn = ChatConnection::new("TEST4-9", "T4CHAT", true, Some("TEST5-9"));
+        let events = conn.receive_data(b"[BPQChatServer-6.0.25]\r");
+        let sent = sent_text(&events);
+        assert!(sent.starts_with("*RTL\r"), "sent {:?}", sent);
+        assert!(sent.contains("\x01KTEST4-9 TEST5-9"), "sent {:?}", sent);
+        assert!(!has_error(&events));
+    }
+
+    /// What KO4QJF-9 sent bb8: LinBPQ chat without us in its node list puts us
+    /// at its user login prompt, in the same frame as its SID.
+    #[test]
+    fn test_outbound_user_prompt_with_sid_sends_nothing() {
+        let mut conn = ChatConnection::new("WA2M-9", "ZA2M09", true, Some("KO4QJF-9"));
+        let events = conn
+            .receive_data(b"[BPQChatServer-6.0.21.40]\rPlease enter your Name\r>\r");
+
+        assert!(sent_text(&events).is_empty(), "nothing may be typed into a user session");
+        assert!(has_error(&events));
+        assert_eq!(conn.state(), ChatState::Closed);
+        assert!(!conn.is_linked());
+    }
+
+    #[test]
+    fn test_outbound_user_prompt_in_later_chunk_closes() {
+        let mut conn = ChatConnection::new("WA2M-9", "ZA2M09", true, Some("KO4QJF-9"));
+        // SID alone: it looks like a node link, so *RTL goes out
+        let events = conn.receive_data(b"[BPQChatServer-6.0.21.40]\r");
+        assert!(sent_text(&events).starts_with("*RTL"));
+
+        // ...but the prompt follows - stop there, and send nothing more
+        let events = conn.receive_data(b"Please enter your Name\r>\r");
+        assert!(sent_text(&events).is_empty());
+        assert!(has_error(&events));
+        assert_eq!(conn.state(), ChatState::Closed);
+
+        // Anything arriving afterwards is ignored
+        assert!(conn.receive_data(b"OK\r").is_empty());
+        assert!(!conn.is_linked());
+    }
+
+    #[test]
+    fn test_outbound_user_prompt_before_sid_closes() {
+        let mut conn = ChatConnection::new("WA2M-9", "ZA2M09", true, Some("KO4QJF-9"));
+        let events = conn.receive_data(b"please ENTER YOUR NAME:\r");
+        assert!(sent_text(&events).is_empty());
+        assert!(has_error(&events));
+        assert_eq!(conn.state(), ChatState::Closed);
+    }
+
+    #[test]
+    fn test_outbound_other_text_before_ok_is_tolerated() {
+        // Unrecognised lines are logged, not treated as a refusal; the
+        // handshake timeout covers a remote that never answers.
+        let mut conn = ChatConnection::new("TEST4-9", "T4CHAT", true, Some("TEST5-9"));
+        conn.receive_data(b"[BPQChatServer-6.0.25]\r");
+        let events = conn.receive_data(b"Some banner text\r");
+        assert!(!has_error(&events));
+        assert_eq!(conn.state(), ChatState::WaitingOk);
+
+        let events = conn.receive_data(b"OK\r");
+        assert!(events.iter().any(|e| matches!(e, ChatEvent::HandshakeComplete)));
     }
 
     #[test]

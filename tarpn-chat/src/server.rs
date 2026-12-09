@@ -19,7 +19,7 @@ use crate::client_api::{
 };
 use crate::config::Config;
 use crate::netrom::{Callsign, Inp3Rif, RttMessage, create_rtt_request, is_rtt_frame, is_rtt_reply};
-use crate::peer::{PeerConnectionState, PeerPhase};
+use crate::peer::{connect_timeout, handshake_timeout, PeerConnectionState, PeerPhase};
 use crate::protocol::{ChatConnection, ChatEvent, Message};
 use crate::routing::SessionManager;
 use crate::session::{SessionEvent, SessionId};
@@ -263,6 +263,11 @@ impl ChatServer {
         let mut keepalive_last_send = Instant::now();
         let keepalive_interval = Duration::from_secs(600); // 10 minutes
 
+        // How long an L4-connected peer may take to finish the chat handshake
+        let handshake_timeout = handshake_timeout(session_mgr.t1_timeout());
+        // Backstop for an unanswered CREQ; the L4 session normally ends it first
+        let connect_timeout = connect_timeout(session_mgr.t1_timeout());
+
         // No NODES broadcast is sent here, and one must not be added.
         //
         // It looks like the obvious way to get our callsign into the network's
@@ -389,7 +394,7 @@ impl ChatServer {
                     // Send periodic chat keepalives to all connected peers (every 10 min like LinBPQ)
                     if keepalive_last_send.elapsed() >= keepalive_interval {
                         keepalive_last_send = Instant::now();
-                        let connected = session_mgr.connected_sessions();
+                        let connected = session_mgr.linked_sessions();
                         for sid in &connected {
                             if let Some(chat_conn) = chat_connections.get(sid) {
                                 if let Some(remote) = chat_conn.remote_node() {
@@ -417,7 +422,7 @@ impl ChatServer {
                             // L4 connected, now waiting for chat handshake
                             peer_state.l4_connected();
                             info!(peer = %peer_state.call, "L4 connected, waiting for chat handshake");
-                        } else if peer_state.has_timed_out() {
+                        } else if peer_state.has_timed_out(connect_timeout) {
                             // CREQ timed out, no CACK received - clean up session
                             if let Some(stale_session_id) = peer_state.failed("CREQ timeout") {
                                 // Remove the stale session so tie-breaker doesn't see it
@@ -427,6 +432,21 @@ impl ChatServer {
                                     session = %stale_session_id,
                                     "Removed stale session after CREQ timeout"
                                 );
+                            }
+                        } else if peer_state.handshake_timed_out(handshake_timeout) {
+                            // L4 is up but the remote never completed the chat
+                            // handshake. Close the session rather than leave it
+                            // open indefinitely.
+                            let reason = format!(
+                                "no chat handshake within {}s of L4 connect",
+                                handshake_timeout.as_secs()
+                            );
+                            if let Some(stale_session_id) = peer_state.failed(&reason) {
+                                for frame in session_mgr.disconnect(&stale_session_id) {
+                                    if let Err(e) = transport.send_frame(&frame).await {
+                                        warn!("Failed to send DREQ to {}: {}", peer_state.call, e);
+                                    }
+                                }
                             }
                         } else if !has_session && peer_state.ready_to_connect() {
                             // Time to try connecting
@@ -696,7 +716,7 @@ impl ChatServer {
 
                         // Forward to other connected sessions
                         let encoded = leave_msg.encode();
-                        let connected = session_mgr.connected_sessions();
+                        let connected = session_mgr.linked_sessions();
                         for other_id in connected {
                             if other_id != *session_id {
                                 session_mgr.queue(&other_id, &encoded);
@@ -718,7 +738,7 @@ impl ChatServer {
 
                         // Forward to other connected sessions
                         let encoded = unlink_msg.encode();
-                        let connected = session_mgr.connected_sessions();
+                        let connected = session_mgr.linked_sessions();
                         for other_id in connected {
                             if other_id != *session_id {
                                 session_mgr.queue(&other_id, &encoded);
@@ -746,8 +766,15 @@ impl ChatServer {
                                 // Normal disconnect - use backoff but don't increase
                                 peer_state.disconnected();
                             }
+                            PeerPhase::Connecting
+                                if peer_state.session_id == Some(*session_id) =>
+                            {
+                                // Our CREQ was never answered and the L4 session
+                                // has run out of resends
+                                let _ = peer_state.failed(&reason);
+                            }
                             _ => {
-                                // Idle or Connecting - shouldn't happen but handle gracefully
+                                // Idle, or Connecting on some other session - shouldn't happen but handle gracefully
                                 debug!(peer = %call, phase = ?peer_state.phase,
                                     "Session disconnected in unexpected phase");
                             }
@@ -851,6 +878,9 @@ impl ChatServer {
                 ChatEvent::HandshakeComplete => {
                     info!("Session {} handshake complete", session_id);
                     crate::metrics::CHAT_HANDSHAKES_COMPLETED.inc();
+
+                    // From here on this session receives fanned-out chat traffic
+                    session_mgr.mark_chat_linked(session_id);
 
                     // Update peer state to Connected (reset backoff)
                     // This handles both outbound (Handshaking phase) and inbound connections
@@ -980,10 +1010,22 @@ impl ChatServer {
                     warn!("Chat error on session {}: {}", session_id, err);
                     crate::metrics::CHAT_HANDSHAKES_FAILED.inc();
 
-                    // Update peer state to failed (increase backoff)
+                    // Update peer state to failed (increase backoff).
+                    //
+                    // Connecting counts too: the peer only moves to Handshaking
+                    // on the next maintenance tick, and a chat server that
+                    // refuses us answers within a second of the CACK - well
+                    // before that. Left in Connecting, the attempt would later
+                    // be blamed on a "CREQ timeout" that never happened. Only
+                    // when it is this attempt's own session, though: an error
+                    // on an inbound session from the same peer says nothing
+                    // about an outbound CREQ still in flight.
                     if let Some(peer_state) = peer_states.iter_mut().find(|p| p.call == peer_call) {
-                        if peer_state.phase == PeerPhase::Handshaking {
-                            // Session will be disconnected separately
+                        let own_attempt = peer_state.session_id == Some(*session_id);
+                        if peer_state.phase == PeerPhase::Handshaking
+                            || (peer_state.phase == PeerPhase::Connecting && own_attempt)
+                        {
+                            // The session is disconnected just below
                             let _ = peer_state.failed(&err);
                         }
                     }
@@ -1095,7 +1137,7 @@ impl ChatServer {
         // This allows multiple messages (like multiple joins) to be combined into fewer frames
         let msg_label = crate::metrics::message_label(&msg);
         let encoded = msg.encode();
-        let connected = session_mgr.connected_sessions();
+        let connected = session_mgr.linked_sessions();
         let mut forward_count: u64 = 0;
         for other_id in connected {
             if other_id != *session_id {
@@ -1204,7 +1246,7 @@ impl ChatServer {
 
                         // Queue for all sessions (flush happens in main loop)
                         let encoded = join_msg.encode();
-                        for session_id in session_mgr.connected_sessions() {
+                        for session_id in session_mgr.linked_sessions() {
                             session_mgr.queue(&session_id, &encoded);
                         }
 
@@ -1228,7 +1270,7 @@ impl ChatServer {
                                 });
 
                                 let encoded = leave_msg.encode();
-                                for session_id in session_mgr.connected_sessions() {
+                                for session_id in session_mgr.linked_sessions() {
                                     session_mgr.queue(&session_id, &encoded);
                                 }
 
@@ -1249,7 +1291,7 @@ impl ChatServer {
                                 Self::log_message(&data_msg);
 
                                 let encoded = data_msg.encode();
-                                for session_id in session_mgr.connected_sessions() {
+                                for session_id in session_mgr.linked_sessions() {
                                     session_mgr.queue(&session_id, &encoded);
                                 }
 
@@ -1271,7 +1313,7 @@ impl ChatServer {
                                 Self::log_message(&private_msg);
 
                                 let encoded = private_msg.encode();
-                                for session_id in session_mgr.connected_sessions() {
+                                for session_id in session_mgr.linked_sessions() {
                                     session_mgr.queue(&session_id, &encoded);
                                 }
 
@@ -1302,7 +1344,7 @@ impl ChatServer {
                                 });
 
                                 let encoded = topic_msg.encode();
-                                for session_id in session_mgr.connected_sessions() {
+                                for session_id in session_mgr.linked_sessions() {
                                     session_mgr.queue(&session_id, &encoded);
                                 }
 
@@ -1342,7 +1384,7 @@ impl ChatServer {
                                 });
 
                                 let encoded = info_msg.encode();
-                                for session_id in session_mgr.connected_sessions() {
+                                for session_id in session_mgr.linked_sessions() {
                                     session_mgr.queue(&session_id, &encoded);
                                 }
 
@@ -1397,7 +1439,7 @@ impl ChatServer {
                         });
 
                         let encoded = leave_msg.encode();
-                        for session_id in session_mgr.connected_sessions() {
+                        for session_id in session_mgr.linked_sessions() {
                             session_mgr.queue(&session_id, &encoded);
                         }
 

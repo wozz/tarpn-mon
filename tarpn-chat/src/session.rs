@@ -20,6 +20,11 @@ use crate::netrom::{
     DEFAULT_TTL, DEFAULT_WINDOW, MAX_L4_DATA,
 };
 
+/// How many times an unacknowledged L4 frame is retransmitted, T1 apart,
+/// before the session is given up. A frame is therefore abandoned
+/// T1 * (L4_MAX_RETRIES + 1) after it was first sent.
+pub const L4_MAX_RETRIES: u8 = 2;
+
 /// Session state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -123,6 +128,16 @@ pub struct L4Session {
     created_at: Instant,
     /// Whether this is an outbound session (we sent CREQ)
     is_outbound: bool,
+    /// The chat handshake on top of this session has completed. Until it has,
+    /// the far end may be a chat server holding us at its user login prompt,
+    /// where anything we send is read as typed text - so chat traffic is only
+    /// ever fanned out to sessions with this set.
+    chat_linked: bool,
+    /// Outbound: when the last CREQ went out, and how many times it has been
+    /// resent. A CREQ is retried on T1 like any other frame - LinBPQ does the
+    /// same - so one lost on a busy hop does not cost a whole peer backoff.
+    creq_sent_at: Instant,
+    creq_retries: u8,
 }
 
 impl L4Session {
@@ -158,9 +173,12 @@ impl L4Session {
             timeout: session_timeout,
             last_activity: Instant::now(),
             retry_timeout: t1_timeout,
-            max_retries: 2,
+            max_retries: L4_MAX_RETRIES,
             created_at: Instant::now(),
             is_outbound: true,
+            chat_linked: false,
+            creq_sent_at: Instant::now(),
+            creq_retries: 0,
         }
     }
 
@@ -199,9 +217,12 @@ impl L4Session {
             timeout: session_timeout,
             last_activity: Instant::now(),
             retry_timeout: t1_timeout,
-            max_retries: 2,
+            max_retries: L4_MAX_RETRIES,
             created_at: Instant::now(),
             is_outbound: false,
+            chat_linked: false,
+            creq_sent_at: Instant::now(),
+            creq_retries: 0,
         };
 
         debug!(
@@ -231,12 +252,20 @@ impl L4Session {
 
         self.state = SessionState::Connecting;
         self.last_activity = Instant::now();
+        self.creq_sent_at = Instant::now();
+        self.creq_retries = 0;
 
+        vec![self.connect_request_frame()]
+    }
+
+    /// Build our CREQ. A resend is identical, carrying the same circuit
+    /// index/id, so the far end treats it as a repeat rather than a new circuit.
+    fn connect_request_frame(&self) -> NetromFrame {
         // CREQ timeout is the T1 retransmission timer (in seconds per LinBPQ)
         // Use our configured retry_timeout (TARPN default: 120s)
         let t1_seconds = self.retry_timeout.as_secs() as u16;
 
-        let frame = NetromFrame::connect_request(
+        NetromFrame::connect_request(
             &self.local_node,
             &self.remote_node,
             &self.local_user,
@@ -244,9 +273,36 @@ impl L4Session {
             self.id.our_id,
             self.window,
             t1_seconds,
-        );
+        )
+    }
 
-        vec![frame]
+    /// Resend an unanswered CREQ every T1, giving up after L4_MAX_RETRIES
+    /// resends - T1 * (L4_MAX_RETRIES + 1) after the first was sent.
+    fn tick_connecting(&mut self, now: Instant) -> Vec<SessionEvent> {
+        if now.duration_since(self.creq_sent_at) <= self.retry_timeout {
+            return vec![];
+        }
+        if self.creq_retries >= self.max_retries {
+            warn!(
+                id = %self.id,
+                remote_node = %self.remote_node,
+                attempts = self.creq_retries + 1,
+                "No CACK, giving up"
+            );
+            self.state = SessionState::Disconnected;
+            return vec![SessionEvent::Disconnected {
+                reason: format!("no CACK after {} CREQs", self.creq_retries + 1),
+            }];
+        }
+        self.creq_retries += 1;
+        self.creq_sent_at = now;
+        debug!(
+            id = %self.id,
+            remote_node = %self.remote_node,
+            retry = self.creq_retries,
+            "No CACK yet, resending CREQ"
+        );
+        vec![SessionEvent::Transmit(vec![self.connect_request_frame()])]
     }
 
     /// Generate a CACK response frame
@@ -679,6 +735,10 @@ impl L4Session {
             }
         }
 
+        if self.state == SessionState::Connecting {
+            return self.tick_connecting(now);
+        }
+
         // Check for retransmit timeout on unacked frames
         let mut need_retransmit = false;
         for unacked in &self.unacked {
@@ -721,6 +781,16 @@ impl L4Session {
         self.is_outbound
     }
 
+    /// Record that the chat handshake on this session has completed
+    pub fn set_chat_linked(&mut self) {
+        self.chat_linked = true;
+    }
+
+    /// Whether the chat handshake on this session has completed
+    pub fn is_chat_linked(&self) -> bool {
+        self.chat_linked
+    }
+
     /// Get remote user callsign
     pub fn remote_user(&self) -> &Callsign {
         &self.remote_user
@@ -735,6 +805,41 @@ impl L4Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_creq_resent_every_t1_then_abandoned() {
+        let mut session = make_test_session();
+        let t1 = Duration::from_secs(120);
+        let start = Instant::now();
+        session.connect();
+        session.creq_sent_at = start;
+
+        // Nothing before T1 has passed
+        assert!(session.tick_connecting(start + t1 / 2).is_empty());
+
+        // Each T1 without a CACK resends the same CREQ
+        for retry in 1..=L4_MAX_RETRIES {
+            // Each resend restarts the clock, so step just past T1 each time
+            let at = start + (t1 + Duration::from_secs(1)) * u32::from(retry);
+            let events = session.tick_connecting(at);
+            match events.as_slice() {
+                [SessionEvent::Transmit(frames)] => {
+                    assert_eq!(frames.len(), 1);
+                    assert_eq!(frames[0].l4.opcode, L4Opcode::ConnectRequest);
+                    assert_eq!(frames[0].l4.circuit_index, 1, "same circuit, not a new one");
+                    assert_eq!(frames[0].l4.circuit_id, 42);
+                }
+                other => panic!("retry {}: expected a resend, got {:?}", retry, other),
+            }
+            assert_eq!(session.state, SessionState::Connecting);
+        }
+
+        // After the last resend has also had its T1, give up
+        let at = start + (t1 + Duration::from_secs(1)) * (u32::from(L4_MAX_RETRIES) + 1);
+        let events = session.tick_connecting(at);
+        assert!(matches!(events.as_slice(), [SessionEvent::Disconnected { .. }]));
+        assert_eq!(session.state, SessionState::Disconnected);
+    }
 
     fn make_test_session() -> L4Session {
         L4Session::new_outbound(

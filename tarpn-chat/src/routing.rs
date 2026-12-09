@@ -624,13 +624,31 @@ impl SessionManager {
         results
     }
 
-    /// Get all connected session IDs
-    pub fn connected_sessions(&self) -> Vec<SessionId> {
+    /// The L4 T1 retransmission timeout sessions are created with
+    pub fn t1_timeout(&self) -> Duration {
+        self.t1_timeout
+    }
+
+    /// Get the sessions that chat traffic may be sent to: L4 connected and
+    /// with the chat handshake complete.
+    ///
+    /// There is deliberately no "every L4-connected session" variant. A
+    /// session still handshaking may have reached a chat server that took us
+    /// for a user, and whatever is sent there is typed into its chat as if by
+    /// a person.
+    pub fn linked_sessions(&self) -> Vec<SessionId> {
         self.sessions
             .iter()
-            .filter(|(_, s)| s.state() == SessionState::Connected)
+            .filter(|(_, s)| s.state() == SessionState::Connected && s.is_chat_linked())
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// Record that the chat handshake on a session has completed
+    pub fn mark_chat_linked(&mut self, id: &SessionId) {
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.set_chat_linked();
+        }
     }
 
     /// Get count of active sessions
@@ -721,6 +739,30 @@ mod tests {
         let session = mgr.get(&id.unwrap());
         assert!(session.is_some());
         assert_eq!(session.unwrap().state(), SessionState::Connected);
+    }
+
+    #[test]
+    fn test_linked_sessions_excludes_sessions_still_handshaking() {
+        let mut mgr = make_manager();
+
+        let creq = NetromFrame::connect_request(
+            &Callsign::from_str("TEST2-1"),
+            &Callsign::from_str("TEST1-1"),
+            &Callsign::from_str("TEST2-9"),
+            2,
+            99,
+            4,
+            300,
+        );
+        let (session_id, _) = mgr.handle_frame(&creq);
+        let session_id = session_id.expect("inbound session");
+
+        // L4 is connected, but chat has not linked: no chat traffic goes here
+        assert!(mgr.has_session_to("TEST2-9"));
+        assert!(mgr.linked_sessions().is_empty());
+
+        mgr.mark_chat_linked(&session_id);
+        assert_eq!(mgr.linked_sessions(), vec![session_id]);
     }
 
     #[test]
