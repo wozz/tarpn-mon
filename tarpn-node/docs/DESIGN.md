@@ -470,10 +470,15 @@ the last closed-source 32-bit dependency. Differences from the original:
 - **It refuses to guess.** A callsign heard on more than one port is reported
   and left alone; on point-to-point links that means something is wrong, and a
   route locked to the wrong port is worse than no locked route.
-- **It does not send `frack` or `l4t1` per route.** The stock template
-  hardcoded `FRACK=9000` in every port block, so the per-neighbour value could
-  only be applied at runtime. This installation renders `PORT_x_FRACK` into the
-  port blocks directly, so it is already right before the engine starts.
+- **It sends `frack` but not `l4t1`.** Like the original, it sets each
+  neighbour's FRACK from `node.conf` on the port that neighbour was found on,
+  because the port block a slot generates is only the neighbour's port while
+  the TNCs enumerate in slot order. The value is in LinBPQ's own ticks, which
+  changed in 6.0.25.35 from 1/3 s to 100 ms (`cMain.c`: `FRACK / 333` became
+  `FRACK / 100`), so it reads `VERSION` first and leaves FRACK alone if it
+  can't. It is reapplied every run because runtime values are lost when the
+  engine restarts. `l4t1` is node-wide, not per neighbour, and the config
+  already sets it.
 - **It does not send `C <port> !`.** Links come up on demand; keying a
   transmitter to populate a table is airtime for nothing.
 
@@ -486,9 +491,15 @@ N2IRZ-2   locking on port 2 at quality 200
 ```
 
 That disagreement is normal and not an error — `/dev/ttyACM*` numbering is
-assigned in enumeration order. It does mean the port `ID` labels and the
-per-port `FRACK` follow the config rather than reality, so a node whose ports
-have shifted is worth reconciling by hand.
+assigned in enumeration order — and there is nothing to reconcile by hand: the
+lock and the FRACK follow the neighbour. Only the port `ID` labels in
+`bpq32.cfg` still follow the config.
+
+Each run also writes what it found to `/var/lib/tarpn/npa/ports`, one
+tab-separated line per port: port, neighbour, FRACK in ms, and `heard` (in
+this run's heard list) or `locked` (quiet this run, but its route is still
+locked there). TINFO reads it for its port and TNC tables, as the legacy TINFO
+read NPA's status files for its "AsnNghbr" column.
 
 **`sendroutestocq`.** Replaced by the `routes` module, which runs the portable
 Go rewrite in `../sendroutesviacq/` on a systemd timer instead of from inside

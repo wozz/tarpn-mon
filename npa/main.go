@@ -24,14 +24,21 @@
 // FillInNodePortCallsignAndRouteLockString, LogIntoTelnetAndSetRouteAndFrack -
 // building "r <call> <port> 200 !" from the literals "r " and " 200 !".
 //
-// Two things the legacy app also did are deliberately not done here:
+// What it does on each run:
 //
-//   - "frack <ms>" per route. The stock template hardcoded FRACK=9000 in every
-//     port block, so the per-neighbour value could only be applied at runtime.
-//     This installation renders PORT_x_FRACK into the port blocks directly, so
-//     the value is already right before the engine starts.
-//   - "C <port> !" to connect to the neighbour. Links come up on demand; keying
-//     a transmitter purely to populate a table is airtime for nothing.
+//   - Locks each neighbour's route to the port it is heard on ("ROUTES <call>
+//     <port> 200 !"), as the legacy app did.
+//   - Sets each neighbour's FRACK on the port it was found on ("FRACK <port>
+//     <ticks>"), as the legacy app's LogIntoTelnetAndSetRouteAndFrack did. The
+//     generated config renders PORT_x_FRACK into port x, which is only right
+//     while the TNCs enumerate in slot order; this makes the value follow the
+//     neighbour instead of the USB slot.
+//   - Writes the association it found to a state file, so TINFO can show which
+//     neighbour is really on each port rather than which slot names it.
+//
+// One thing the legacy app did is deliberately not done: "C <port> !" to
+// connect to the neighbour. Links come up on demand; keying a transmitter
+// purely to populate a table is airtime for nothing.
 package main
 
 import (
@@ -54,6 +61,14 @@ const (
 	defaultNode    = "127.0.0.1:8010"
 	defaultConfig  = "/etc/tarpn/node.conf"
 	defaultQuality = 200
+	defaultState   = "/var/lib/tarpn/npa/ports"
+	defaultFrackMs = 9000
+
+	// LinBPQ keeps a port's FRACK as a tick count in a single byte, and the
+	// FRACK command reads and writes that byte directly. The tick changed in
+	// 6.0.25.35 (cMain.c went from PORTT1 = FRACK / 333 to FRACK / 100, "Now
+	// 100 mS"), so the unit has to come from the node's version.
+	maxFrackTick = 255
 
 	// The telnet port. Routes on it belong to NetROM-over-TCP attachments such
 	// as tarpn-chat, which are locked by config and have no RF port to discover.
@@ -67,6 +82,26 @@ const (
 // errNoSuchPort means the node has no such port, which is the normal answer for
 // most of the scan range on a node with a few radios.
 var errNoSuchPort = errors.New("no such port")
+
+// neighbour is one neighbour named in node.conf.
+type neighbour struct {
+	// Port is the port the slot it is named in generates, which is only where
+	// it really is if the TNCs enumerated in slot order.
+	Port int
+	// FrackMs is the FRACK node.conf gives it, in milliseconds.
+	FrackMs int
+}
+
+// association is a neighbour this run has placed on a port.
+type association struct {
+	Port    int
+	Call    string
+	FrackMs int
+	// Source is "heard" when the neighbour is in this run's heard list for
+	// the port, or "locked" when it was not heard this time but its route is
+	// still locked there from an earlier run.
+	Source string
+}
 
 type route struct {
 	Port     int
@@ -88,6 +123,7 @@ func main() {
 	var (
 		nodeAddr = flag.String("node", defaultNode, "LinBPQ telnet address")
 		confPath = flag.String("config", defaultConfig, "node.conf to read neighbours from")
+		state    = flag.String("state", defaultState, "file to write the port/neighbour association to (empty: don't)")
 		quality  = flag.Int("quality", defaultQuality, "route quality to set when locking")
 		dryRun   = flag.Bool("dry-run", false, "report what would change, send nothing")
 		verbose  = flag.Bool("verbose", false, "log every command and reply")
@@ -101,7 +137,7 @@ func main() {
 		return
 	}
 
-	if err := run(*nodeAddr, *confPath, *quality, *dryRun, *verbose); err != nil {
+	if err := run(*nodeAddr, *confPath, *state, *quality, *dryRun, *verbose); err != nil {
 		fmt.Fprintf(os.Stderr, "tarpn-npa: %v\n", err)
 		os.Exit(1)
 	}
@@ -115,13 +151,16 @@ heard on each port, and locks the route where the two agree. Without a locked
 route LinBPQ ignores a neighbour's node broadcasts, because RF ports are
 generated with IGNOREUNLOCKEDROUTES=1.
 
+It then sets each neighbour's FRACK from node.conf on the port it was found
+on, and records which neighbour is on which port in the state file.
+
 Usage: tarpn-npa [options]
 
 `)
 	flag.PrintDefaults()
 }
 
-func run(nodeAddr, confPath string, quality int, dryRun, verbose bool) error {
+func run(nodeAddr, confPath, statePath string, quality int, dryRun, verbose bool) error {
 	wanted, err := readNeighbours(confPath)
 	if err != nil {
 		return err
@@ -161,6 +200,7 @@ func run(nodeAddr, confPath string, quality int, dryRun, verbose bool) error {
 	}
 
 	changes := 0
+	located := map[string]int{}
 	for _, call := range sortedCalls(wanted) {
 		on := portsHearing(heard, call)
 
@@ -178,7 +218,8 @@ func run(nodeAddr, confPath string, quality int, dryRun, verbose bool) error {
 		}
 
 		port := on[0]
-		configured := wanted[call]
+		located[call] = port
+		configured := wanted[call].Port
 		if port != configured {
 			fmt.Printf("%-9s heard on port %d, but node.conf puts it on port %d\n",
 				call, port, configured)
@@ -215,22 +256,179 @@ func run(nodeAddr, confPath string, quality int, dryRun, verbose bool) error {
 		changes++
 	}
 
-	if changes == 0 {
-		fmt.Println("no changes needed")
-		return nil
-	}
-	if dryRun {
-		fmt.Printf("%d change(s) needed; nothing sent (--dry-run)\n", changes)
-		return nil
+	if changes > 0 && !dryRun {
+		// Persist, so the locks survive a restart. LinBPQ is built with
+		// AUTOSAVE=0 and only writes BPQNODES.dat on this command.
+		if err := nc.saveNodes(); err != nil {
+			return fmt.Errorf("saving the node table: %w", err)
+		}
 	}
 
-	// Persist, so the locks survive a restart. LinBPQ is built with AUTOSAVE=0
-	// and only writes BPQNODES.dat on this command.
-	if err := nc.saveNodes(); err != nil {
-		return fmt.Errorf("saving the node table: %w", err)
+	assoc := buildAssociation(wanted, located, existing)
+
+	frackChanges, err := applyFrack(nc, assoc, dryRun)
+	if err != nil {
+		return err
 	}
-	fmt.Printf("%d change(s) applied and saved\n", changes)
+	changes += frackChanges
+
+	// A failure here is reported but does not fail the run: the locks and
+	// FRACKs above are what keep the links working; the file only feeds TINFO.
+	if statePath != "" && !dryRun {
+		if err := writeState(statePath, assoc, time.Now()); err != nil {
+			fmt.Printf("could not write %s: %v\n", statePath, err)
+		}
+	}
+
+	switch {
+	case changes == 0:
+		fmt.Println("no changes needed")
+	case dryRun:
+		fmt.Printf("%d change(s) needed; nothing sent (--dry-run)\n", changes)
+	default:
+		fmt.Printf("%d change(s) applied\n", changes)
+	}
 	return nil
+}
+
+// buildAssociation works out which configured neighbour is on which RF port:
+// the port it was heard on this run, or failing that the port its route is
+// still locked to. A port is only ever given to one neighbour, and one that
+// was heard wins over one that is only remembered.
+func buildAssociation(wanted map[string]neighbour, located map[string]int, existing []route) []association {
+	byPort := map[int]association{}
+
+	for call, port := range located {
+		byPort[port] = association{Port: port, Call: call, FrackMs: wanted[call].FrackMs, Source: "heard"}
+	}
+	for _, r := range existing {
+		n, ok := wanted[r.Callsign]
+		if !ok || !r.Locked || r.Port < 1 || r.Port > maxRFPort {
+			continue
+		}
+		if _, heard := located[r.Callsign]; heard {
+			continue
+		}
+		if _, taken := byPort[r.Port]; taken {
+			continue
+		}
+		byPort[r.Port] = association{Port: r.Port, Call: r.Callsign, FrackMs: n.FrackMs, Source: "locked"}
+	}
+
+	out := make([]association, 0, len(byPort))
+	for _, a := range byPort {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Port < out[j].Port })
+	return out
+}
+
+// versionLine matches the VERSION command's reply, "Version 6.0.25.38",
+// optionally followed by " (64 bit)".
+var versionLine = regexp.MustCompile(`Version (\d+)\.(\d+)\.(\d+)\.(\d+)`)
+
+// msPerTickFor returns the length of a FRACK tick for the node's version, from
+// the reply to VERSION.
+func msPerTickFor(versionReply string) (int, error) {
+	m := versionLine.FindStringSubmatch(versionReply)
+	if m == nil {
+		return 0, fmt.Errorf("unexpected reply to VERSION: %q", trim(clean(versionReply)))
+	}
+	var v [4]int
+	for i := range v {
+		v[i], _ = strconv.Atoi(m[i+1])
+	}
+	for i, at := range [4]int{6, 0, 25, 35} {
+		if v[i] != at {
+			if v[i] > at {
+				return 100, nil
+			}
+			return 333, nil
+		}
+	}
+	return 100, nil
+}
+
+// frackTicks converts node.conf's milliseconds into the ticks LinBPQ stores,
+// rounding down exactly as cMain.c does for FRACK in bpq32.cfg.
+func frackTicks(ms, msPerTick int) (int, error) {
+	t := ms / msPerTick
+	if t < 1 || t > maxFrackTick {
+		return 0, fmt.Errorf("FRACK %d ms is outside what LinBPQ can hold (%d-%d ms)",
+			ms, msPerTick, maxFrackTick*msPerTick+msPerTick-1)
+	}
+	return t, nil
+}
+
+// applyFrack sets each associated port's FRACK to its neighbour's value,
+// leaving ports that already have it alone. Runtime port values are lost when
+// LinBPQ restarts, which is why this runs every time rather than once.
+//
+// A changed FRACK is used by the next link set up on the port; a link that is
+// already up keeps the timer it started with.
+func applyFrack(nc *conn, assoc []association, dryRun bool) (int, error) {
+	if len(assoc) == 0 {
+		return 0, nil
+	}
+	// Getting the unit wrong would set every FRACK to a third or three times
+	// what was asked for, so a node whose version can't be read is left alone.
+	out, err := nc.command("VERSION")
+	if err != nil {
+		return 0, fmt.Errorf("reading the node version: %w", err)
+	}
+	msPerTick, err := msPerTickFor(out)
+	if err != nil {
+		fmt.Printf("%v - not setting FRACK\n", err)
+		return 0, nil
+	}
+
+	changes := 0
+	for _, a := range assoc {
+		want, err := frackTicks(a.FrackMs, msPerTick)
+		if err != nil {
+			fmt.Printf("%-9s %v - leaving port %d's FRACK alone\n", a.Call, err, a.Port)
+			continue
+		}
+		cur, err := nc.portValue("FRACK", a.Port)
+		if err != nil {
+			return changes, fmt.Errorf("reading FRACK on port %d: %w", a.Port, err)
+		}
+		if cur == want {
+			continue
+		}
+		fmt.Printf("%-9s setting FRACK on port %d to %d ms (was %d ms)\n",
+			a.Call, a.Port, want*msPerTick, cur*msPerTick)
+		if !dryRun {
+			if err := nc.setPortValue("FRACK", a.Port, want); err != nil {
+				return changes, fmt.Errorf("setting FRACK on port %d: %w", a.Port, err)
+			}
+		}
+		changes++
+	}
+	return changes, nil
+}
+
+// formatState renders the association for the state file: a comment header,
+// then one tab-separated line per port - port, neighbour, FRACK in ms, and
+// whether it was heard this run or is remembered from a locked route.
+func formatState(assoc []association, now time.Time) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# tarpn-npa port/neighbour association, %s\n", now.UTC().Format(time.RFC3339))
+	b.WriteString("# port\tneighbour\tfrack_ms\tsource\n")
+	for _, a := range assoc {
+		fmt.Fprintf(&b, "%d\t%s\t%d\t%s\n", a.Port, a.Call, a.FrackMs, a.Source)
+	}
+	return b.String()
+}
+
+// writeState replaces the state file in one step, so a reader never sees it
+// half written.
+func writeState(path string, assoc []association, now time.Time) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(formatState(assoc, now)), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // ---------------------------------------------------------------------------
@@ -247,10 +445,10 @@ var slotPorts = []struct {
 	{"F", 6}, {"G", 7}, {"H", 8}, {"I", 9}, {"J", 10},
 }
 
-// readNeighbours returns callsign -> the port node.conf believes it is on.
-// The port is advisory: it is reported when it disagrees with reality, but the
-// lock always follows what was actually heard.
-func readNeighbours(path string) (map[string]int, error) {
+// readNeighbours returns each neighbour node.conf names, with the port its slot
+// generates and its FRACK. The port is advisory: it is reported when it
+// disagrees with reality, but the lock and FRACK follow what was heard.
+func readNeighbours(path string) (map[string]neighbour, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
@@ -274,24 +472,29 @@ func readNeighbours(path string) (map[string]int, error) {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
 
-	out := map[string]int{}
-	add := func(call string, port int) {
-		call = strings.ToUpper(strings.TrimSpace(call))
+	out := map[string]neighbour{}
+	add := func(prefix string, port int) {
+		call := strings.ToUpper(strings.TrimSpace(conf[prefix+"NEIGHBOR"]))
 		if call == "" || !validCall(call) {
 			return
 		}
-		out[call] = port
+		// Same default as the config generator uses for an unset FRACK.
+		frack := defaultFrackMs
+		if v, err := strconv.Atoi(conf[prefix+"FRACK"]); err == nil && v > 0 {
+			frack = v
+		}
+		out[call] = neighbour{Port: port, FrackMs: frack}
 	}
 
 	for _, s := range slotPorts {
-		add(conf["PORT_"+s.Slot+"_NEIGHBOR"], s.Port)
+		add("PORT_"+s.Slot+"_", s.Port)
 	}
 	for _, p := range []int{11, 12} {
 		key := fmt.Sprintf("PORT_%d_", p)
 		if !isTrue(conf[key+"ENABLED"]) {
 			continue
 		}
-		add(conf[key+"NEIGHBOR"], p)
+		add(key, p)
 	}
 	return out, nil
 }
@@ -585,6 +788,52 @@ func (nc *conn) unlock(call string, port int) error {
 	return err
 }
 
+// portValueLine matches PORTVAL's reply, which is the parameter name followed
+// by " %d" when reading, or " was %d now %d" when setting.
+var portValueLine = regexp.MustCompile(`\b([A-Z]+)\s+(?:was\s+\d+\s+now\s+)?(\d+)\s*$`)
+
+// parsePortValue pulls the current value of a port parameter out of the reply
+// to "<PARAM> <port>".
+func parsePortValue(out, param string) (int, error) {
+	if strings.Contains(out, "Invalid Port") {
+		return 0, errNoSuchPort
+	}
+	for _, line := range lines(out) {
+		m := portValueLine.FindStringSubmatch(line)
+		if m == nil || m[1] != param {
+			continue
+		}
+		v, _ := strconv.Atoi(m[2])
+		return v, nil
+	}
+	return 0, fmt.Errorf("unexpected reply to %s: %q", param, trim(clean(out)))
+}
+
+// portValue reads a port parameter in LinBPQ's own units.
+func (nc *conn) portValue(param string, port int) (int, error) {
+	out, err := nc.command(fmt.Sprintf("%s %d", param, port))
+	if err != nil {
+		return 0, err
+	}
+	return parsePortValue(out, param)
+}
+
+// setPortValue sets a port parameter and checks the node took it.
+func (nc *conn) setPortValue(param string, port, value int) error {
+	out, err := nc.command(fmt.Sprintf("%s %d %d", param, port, value))
+	if err != nil {
+		return err
+	}
+	got, err := parsePortValue(out, param)
+	if err != nil {
+		return err
+	}
+	if got != value {
+		return fmt.Errorf("node reports %s %d after setting %d", param, got, value)
+	}
+	return nil
+}
+
 func (nc *conn) saveNodes() error {
 	_, err := nc.command("SAVENODES")
 	return err
@@ -617,20 +866,7 @@ func find(rs []route, call string, port int) (route, bool) {
 	return route{}, false
 }
 
-func sortedPorts(m map[string]int) []int {
-	seen := map[int]bool{}
-	var out []int
-	for _, p := range m {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
-	}
-	sort.Ints(out)
-	return out
-}
-
-func sortedCalls(m map[string]int) []string {
+func sortedCalls(m map[string]neighbour) []string {
 	out := make([]string, 0, len(m))
 	for c := range m {
 		out = append(out, c)

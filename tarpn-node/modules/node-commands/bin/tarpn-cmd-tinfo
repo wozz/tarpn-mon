@@ -50,25 +50,70 @@ started="$(systemctl show -p ActiveEnterTimestamp --value tarpn-linbpq.service 2
 blank
 
 # --- ports ----------------------------------------------------------------
+# Which neighbour is on which port is whatever npa found by listening, as in
+# the legacy TINFO's "AsnNghbr" (assigned neighbour). A node.conf slot only
+# says which port it generates, and the ttyACM order the hardware comes up in
+# need not match. npa writes one line per port it has placed a neighbour on:
+#   port <TAB> neighbour <TAB> FRACK ms <TAB> heard|locked
+NPA_STATE="${TARPN_STATE:-/var/lib/tarpn}/npa/ports"
+
+npa_field() {   # npa_field PORT COLUMN
+    [ -r "$NPA_STATE" ] || return 0
+    awk -F '\t' -v p="$1" -v c="$2" '$1 == p { print $c; exit }' "$NPA_STATE"
+}
+
+slot_key() {    # node.conf key prefix for the slot that generates port N
+    local p="$1"
+    if [ "$p" -ge 1 ] && [ "$p" -le 10 ]; then
+        local letters=(A B C D E F G H I J)
+        printf 'PORT_%s_' "${letters[$((p - 1))]}"
+    else
+        printf 'PORT_%s_' "$p"
+    fi
+}
+
+# The neighbour on port N, and its FRACK. Falls back to the slot's
+# configured neighbour, marked "?", until npa has placed one there.
+port_neighbor() {
+    local nb
+    nb="$(npa_field "$1" 2)"
+    if [ -n "$nb" ]; then
+        printf '%s' "$nb"
+        return
+    fi
+    nb="$(n "$(slot_key "$1")NEIGHBOR")"
+    [ -n "$nb" ] && printf '%s?' "$nb"
+}
+
+port_frack() {
+    local f
+    f="$(npa_field "$1" 3)"
+    [ -n "$f" ] || f="$(n "$(slot_key "$1")FRACK" 9000)"
+    printf '%s' "$f"
+}
+
 say "Ports"
-idx=0
-any=0
-for L in A B C D E F G H I J; do
-    idx=$((idx + 1))
-    nb="$(n "PORT_${L}_NEIGHBOR")"
-    [ -n "$nb" ] || continue
-    any=1
-    say "  $(printf '%-2s' "$idx")  $(printf '%-9s' "$(call_upper "$nb")")  FRACK $(n "PORT_${L}_FRACK" 9000)"
+ports=()
+for p in 1 2 3 4 5 6 7 8 9 10; do
+    [ -n "$(n "$(slot_key "$p")NEIGHBOR")" ] && ports+=("$p")
 done
 for N in 11 12; do
     case "$(n "PORT_${N}_ENABLED" false)" in
-        true|yes|on|1)
-            any=1
-            say "  $(printf '%-2s' "$N")  $(printf '%-9s' "$(call_upper "$(n "PORT_${N}_NEIGHBOR")")")  FRACK $(n "PORT_${N}_FRACK" 9000)  $(n "PORT_${N}_SPEED" '') baud"
-            ;;
+        true|yes|on|1) ports+=("$N") ;;
     esac
 done
-[ "$any" -eq 1 ] || say "  (none configured)"
+unconfirmed=0
+for p in "${ports[@]}"; do
+    nb="$(call_upper "$(port_neighbor "$p")")"
+    case "$nb" in *\?) unconfirmed=1 ;; esac
+    line="  $(printf '%-2s' "$p")  $(printf '%-9s' "${nb:--}")  FRACK $(port_frack "$p")"
+    if [ "$p" -ge 11 ]; then
+        line="${line}  $(n "PORT_${p}_SPEED" '') baud"
+    fi
+    say "$line"
+done
+[ "${#ports[@]}" -gt 0 ] || say "  (none configured)"
+[ "$unconfirmed" -eq 1 ] && say "  ? = not heard yet; showing the neighbour node.conf names for that slot"
 blank
 
 # --- TNCs -----------------------------------------------------------------
@@ -76,17 +121,8 @@ blank
 # status about once a minute; tarpn-mon decodes the latest per port and serves
 # it at /api/tnc, one tab-separated line per port:
 #   port, MM-DD HH:MM, firmware, board, switch, mode, TXD ms (or -)
-# The neighbour column comes from node.conf, as in the Ports section above.
-port_neighbor() {
-    local p="$1"
-    if [ "$p" -ge 1 ] && [ "$p" -le 10 ]; then
-        local letters=(A B C D E F G H I J)
-        n "PORT_${letters[$((p - 1))]}_NEIGHBOR"
-    else
-        n "PORT_${p}_NEIGHBOR"
-    fi
-}
-
+# The neighbour column is the one npa found on the port, as in the Ports
+# section above.
 say "TNCs"
 tnc_status="$(curl -fsS --max-time 5 http://127.0.0.1:8212/api/tnc 2>/dev/null)"
 tnc_rc=$?

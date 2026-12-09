@@ -7,7 +7,12 @@ run install -d -m 0755 "${mod}/bin"
 
 install_release_binary tarpn-npa "${mod}/bin/tarpn-npa"
 
-# This needs sysop rights on the telnet port to change routes, which it gets
+# Where it records which neighbour it found on which port. TINFO reads this.
+user="$(resolve_tarpn_user)"
+group="$(id -gn "$user" 2>/dev/null || echo "$user")"
+run install -d -m 0755 -o "$user" -g "$group" "${TARPN_STATE}/npa"
+
+# This needs sysop rights on the telnet port to change routes and FRACK, which it gets
 # from the USER line the generated config writes for the operator callsign.
 # A hand-edited bpq32.cfg that dropped the SYSOP flag would leave the node
 # answering the route commands with a password challenge instead.
