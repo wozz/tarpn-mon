@@ -331,6 +331,7 @@ func handleConnection(ctx context.Context, conn net.Conn) error {
 					} else {
 						mainLog.Errorw("Failed to marshal TNC data", "error", err, "port", portNum)
 					}
+					recordTNCStatus(portNum, tncData, time.Now())
 					// Update Prometheus metrics
 					UpdateTNCMetrics(portStr, tncData)
 					IncrementTNCDataMessages(portStr)

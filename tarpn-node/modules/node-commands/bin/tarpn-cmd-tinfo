@@ -71,6 +71,40 @@ done
 [ "$any" -eq 1 ] || say "  (none configured)"
 blank
 
+# --- TNCs -----------------------------------------------------------------
+# The legacy TINFO's NinoTNC table, in its layout. Each NinoTNC beacons its
+# status about once a minute; tarpn-mon decodes the latest per port and serves
+# it at /api/tnc, one tab-separated line per port:
+#   port, MM-DD HH:MM, firmware, board, switch, mode, TXD ms (or -)
+# The neighbour column comes from node.conf, as in the Ports section above.
+port_neighbor() {
+    local p="$1"
+    if [ "$p" -ge 1 ] && [ "$p" -le 10 ]; then
+        local letters=(A B C D E F G H I J)
+        n "PORT_${letters[$((p - 1))]}_NEIGHBOR"
+    else
+        n "PORT_${p}_NEIGHBOR"
+    fi
+}
+
+say "TNCs"
+tnc_status="$(curl -fsS --max-time 5 http://127.0.0.1:8212/api/tnc 2>/dev/null)"
+tnc_rc=$?
+if [ "$tnc_rc" -ne 0 ]; then
+    say "  (TNC status unavailable: tarpn-mon not reachable)"
+elif [ -z "$tnc_status" ]; then
+    say "  (no NinoTNC status heard yet - they report about once a minute)"
+else
+    say "Date  Time Port AsnNghbr FWver  Board Switch  Baud Modu  FEC   TXD"
+    while IFS=$'\t' read -r p when fw board sw mode txd; do
+        [ -n "$p" ] || continue
+        nb="$(call_upper "$(port_neighbor "$p")")"
+        say "$(printf '%s p%-2s %-9s  %4s  %-4s  %s  >%s<  %s' \
+            "$when" "$p" "${nb:--}" "$fw" "$board" "$sw" "$mode" "$txd")"
+    done <<< "$tnc_status"
+fi
+blank
+
 # --- services -------------------------------------------------------------
 say "Services"
 for svc in tarpn-mon tarpn-chat; do

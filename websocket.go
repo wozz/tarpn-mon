@@ -579,6 +579,7 @@ func setupRoutes() {
 	http.HandleFunc("/ws", websocketHandler)
 	http.HandleFunc("/version", versionHandler)
 	http.HandleFunc("/api/status", statusHandler)
+	http.HandleFunc("/api/tnc", tncStatusHandler)
 
 	// Prometheus metrics endpoint
 	SetupMetricsHandler()
