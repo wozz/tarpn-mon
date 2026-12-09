@@ -577,7 +577,7 @@ async fn handle_client_connection(
 
     // Send connected event to client
     let connected_event = serde_json::to_string(&ClientEvent::Connected)?;
-    ws_sink.send(WsMessage::Text(connected_event.into())).await?;
+    ws_sink.send(WsMessage::Text(connected_event)).await?;
 
     // Run bidirectional message loop
     loop {
@@ -596,7 +596,7 @@ async fn handle_client_connection(
                                 let error_event = serde_json::to_string(&ClientEvent::Error {
                                     message: format!("Invalid command: {}", e),
                                 })?;
-                                ws_sink.send(WsMessage::Text(error_event.into())).await?;
+                                ws_sink.send(WsMessage::Text(error_event)).await?;
                             }
                         }
                     }
@@ -625,7 +625,7 @@ async fn handle_client_connection(
             msg = outgoing_rx.recv() => {
                 match msg {
                     Some(json) => {
-                        if let Err(e) = ws_sink.send(WsMessage::Text(json.into())).await {
+                        if let Err(e) = ws_sink.send(WsMessage::Text(json)).await {
                             warn!("Client {} send error: {}", client_id, e);
                             break;
                         }
@@ -724,11 +724,10 @@ pub async fn broadcast_message_to_clients_except(
 
     let senders = client_senders.read().await;
     for (client_id, sender) in senders.iter() {
-        if *client_id != exclude_client {
-            if let Err(e) = sender.send(json.clone()).await {
+        if *client_id != exclude_client
+            && let Err(e) = sender.send(json.clone()).await {
                 warn!("Failed to send to client {}: {}", client_id, e);
             }
-        }
     }
 }
 

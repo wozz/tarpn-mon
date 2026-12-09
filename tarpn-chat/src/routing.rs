@@ -8,7 +8,7 @@
 //! The SessionManager handles allocation of circuit index/id pairs and
 //! provides lookup by various criteria.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, trace, warn};
 
@@ -35,6 +35,12 @@ pub struct Route {
 pub struct RouteTable {
     /// Known routes indexed by callsign
     routes: HashMap<String, Route>,
+}
+
+impl Default for RouteTable {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RouteTable {
@@ -103,7 +109,7 @@ impl RouteTable {
 
     /// Clean up expired routes
     pub fn cleanup(&mut self) {
-        let now = Instant::now();
+        let _now = Instant::now();
         self.routes.retain(|call, route| {
             let expired = route.last_seen.elapsed() >= ROUTE_TIMEOUT;
             if expired {
@@ -226,10 +232,10 @@ impl SessionManager {
 
         let session = L4Session::new_outbound(
             id,
-            self.our_user.clone(),
-            self.our_node.clone(),
-            remote_user.clone(),
-            remote_node.clone(),
+            self.our_user,
+            self.our_node,
+            remote_user,
+            remote_node,
             self.session_timeout,
             self.t1_timeout,
         );
@@ -253,8 +259,8 @@ impl SessionManager {
 
         let session = L4Session::new_inbound(
             id,
-            self.our_user.clone(),
-            self.our_node.clone(),
+            self.our_user,
+            self.our_node,
             creq_frame,
             self.session_timeout,
             self.t1_timeout,
@@ -312,11 +318,10 @@ impl SessionManager {
     /// Find a connected session to a given callsign, returning its SessionId
     pub fn find_session_to(&self, callsign: &str) -> Option<SessionId> {
         for (id, session) in &self.sessions {
-            if session.remote_user().to_string() == callsign {
-                if session.state() == SessionState::Connected {
+            if session.remote_user().to_string() == callsign
+                && session.state() == SessionState::Connected {
                     return Some(*id);
                 }
-            }
         }
         None
     }
@@ -341,22 +346,12 @@ impl SessionManager {
     /// Returns the session ID if found
     fn find_inbound_session_from(&self, remote_user: &str) -> Option<SessionId> {
         for (id, session) in &self.sessions {
-            if session.remote_user().to_string() == remote_user && !session.is_outbound() {
-                if session.state() == SessionState::Connected {
+            if session.remote_user().to_string() == remote_user && !session.is_outbound()
+                && session.state() == SessionState::Connected {
                     return Some(*id);
                 }
-            }
         }
         None
-    }
-
-    /// Apply tie-breaker logic when both ends try to connect
-    /// Returns true if we should accept their inbound (they win)
-    /// Uses lexicographic callsign comparison - higher callsign wins
-    fn should_accept_inbound(&self, their_user: &str) -> bool {
-        let our_call = self.our_user.to_string();
-        // Higher callsign wins - if they're higher, we accept their inbound
-        their_user > our_call.as_str()
     }
 
     /// Find session by our circuit (for incoming frames addressed to us)
@@ -412,8 +407,8 @@ impl SessionManager {
 
             // Check for existing inbound session from same user (duplicate CREQ)
             // If we already have a connected inbound session, just resend CACK
-            if let Some(existing_id) = self.find_inbound_session_from(&remote_user) {
-                if let Some(session) = self.sessions.get(&existing_id) {
+            if let Some(existing_id) = self.find_inbound_session_from(&remote_user)
+                && let Some(session) = self.sessions.get(&existing_id) {
                     debug!(
                         remote = %remote_user,
                         existing_session = %existing_id,
@@ -425,7 +420,6 @@ impl SessionManager {
                         vec![SessionEvent::Transmit(vec![cack])],
                     );
                 }
-            }
 
             // Check for existing outbound session to this user
             if let Some(existing_id) = self.find_outbound_session_to(&remote_user) {
@@ -479,7 +473,7 @@ impl SessionManager {
         let session_id = if let Some(id) =
             self.find_by_our_circuit(frame.l4.circuit_index, frame.l4.circuit_id)
         {
-            id.clone()
+            *id
         } else {
             // No session for this circuit - this can happen after restart when
             // remote still has stale sessions.
@@ -553,7 +547,7 @@ impl SessionManager {
         }
         self.send_buffers
             .entry(*id)
-            .or_insert_with(Vec::new)
+            .or_default()
             .extend_from_slice(data);
     }
 
@@ -561,11 +555,10 @@ impl SessionManager {
     ///
     /// Combines all buffered data into L4 frames and returns them.
     pub fn flush(&mut self, id: &SessionId) -> Vec<NetromFrame> {
-        if let Some(buffer) = self.send_buffers.remove(id) {
-            if !buffer.is_empty() {
+        if let Some(buffer) = self.send_buffers.remove(id)
+            && !buffer.is_empty() {
                 return self.send(id, &buffer);
             }
-        }
         vec![]
     }
 
@@ -617,7 +610,7 @@ impl SessionManager {
         for (id, session) in &mut self.sessions {
             let events = session.tick();
             if !events.is_empty() {
-                results.push((id.clone(), events));
+                results.push((*id, events));
             }
         }
 
@@ -640,7 +633,7 @@ impl SessionManager {
         self.sessions
             .iter()
             .filter(|(_, s)| s.state() == SessionState::Connected && s.is_chat_linked())
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| *id)
             .collect()
     }
 
@@ -677,7 +670,7 @@ impl SessionManager {
             .sessions
             .iter()
             .filter(|(_, s)| s.state() == SessionState::Disconnected)
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| *id)
             .collect();
 
         for id in &disconnected {

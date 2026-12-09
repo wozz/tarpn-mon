@@ -79,7 +79,7 @@ linbpq = "127.0.0.1:63119" # Connect to LinBPQ NETROMPORT
                 );
                 std::process::exit(1);
             }
-            return Err(e.into());
+            return Err(e);
         }
     };
 

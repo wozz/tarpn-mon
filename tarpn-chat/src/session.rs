@@ -556,8 +556,8 @@ impl L4Session {
 
                 let nak = NetromFrame {
                     l3: crate::netrom::L3Header {
-                        source: self.local_node.clone(),
-                        dest: self.remote_node.clone(),
+                        source: self.local_node,
+                        dest: self.remote_node,
                         ttl: DEFAULT_TTL,
                     },
                     l4: L4Header {
@@ -757,11 +757,10 @@ impl L4Session {
             }
         }
 
-        if need_retransmit {
-            if let Some(first) = self.unacked.front() {
+        if need_retransmit
+            && let Some(first) = self.unacked.front() {
                 return self.retransmit_from(first.seq);
             }
-        }
 
         vec![]
     }

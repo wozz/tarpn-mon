@@ -245,7 +245,7 @@ impl Message {
         let msg_type = data[1] as char;
         // Rest of message after type byte, trimmed of CR/LF
         let payload = String::from_utf8_lossy(&data[2..])
-            .trim_end_matches(|c| c == '\r' || c == '\n')
+            .trim_end_matches(['\r', '\n'])
             .to_string();
 
         Self::parse_typed(msg_type, &payload)
@@ -823,12 +823,11 @@ impl ChatConnection {
                             debug!(remote = %nl.node, "Learned remote node");
                         }
                     }
-                    Message::Keepalive(ka) => {
-                        if self.remote_node.is_none() {
+                    Message::Keepalive(ka)
+                        if self.remote_node.is_none() => {
                             self.remote_node = Some(ka.src_node.clone());
                             debug!(remote = %ka.src_node, "Learned remote node from keepalive");
                         }
-                    }
                     _ => {}
                 }
                 vec![ChatEvent::Message(msg)]
@@ -1116,7 +1115,7 @@ mod tests {
         assert_eq!(conn.state(), ChatState::WaitingSid);
 
         // Receive rest of SID
-        let events = conn.receive_data(b"Server-6.0.25]\r");
+        let _events = conn.receive_data(b"Server-6.0.25]\r");
         assert_eq!(conn.state(), ChatState::WaitingOk); // Now processed
     }
 

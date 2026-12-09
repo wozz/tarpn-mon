@@ -154,7 +154,7 @@ impl PeerConnectionState {
         self.phase == PeerPhase::Handshaking
             && self
                 .handshake_started
-                .map_or(false, |started| started.elapsed() > timeout)
+                .is_some_and(|started| started.elapsed() > timeout)
     }
 
     /// Check if ready to retry

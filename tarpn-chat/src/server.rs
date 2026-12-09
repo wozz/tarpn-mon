@@ -72,8 +72,8 @@ impl ChatServer {
 
         // Session manager for L4 connections
         let mut session_mgr = SessionManager::new(
-            our_call.clone(),
-            our_call.clone(),
+            our_call,
+            our_call,
             netrom_config.timeout,  // session inactivity timeout (default 15 min)
             netrom_config.t1,       // T1 retransmission timeout (default 60s)
         );
@@ -166,7 +166,7 @@ impl ChatServer {
     ) -> anyhow::Result<()> {
         use crate::transport::NetromListener;
 
-        let listener = NetromListener::bind(listen_addr, our_call.clone()).await
+        let listener = NetromListener::bind(listen_addr, *our_call).await
             .map_err(|e| anyhow::anyhow!("Failed to bind: {}", e))?;
 
         info!("Listening for LinBPQ connections on {}", listen_addr);
@@ -206,7 +206,7 @@ impl ChatServer {
         client_rx: &mut mpsc::Receiver<ClientApiEvent>,
     ) -> anyhow::Result<()> {
         // Connect to LinBPQ
-        let mut transport = NetromTransport::connect(linbpq_addr, our_call.clone()).await
+        let mut transport = NetromTransport::connect(linbpq_addr, *our_call).await
             .map_err(|e| anyhow::anyhow!("Failed to connect: {}", e))?;
 
         info!("Connected to LinBPQ NETROMPORT at {}", transport.peer_addr());
@@ -254,8 +254,8 @@ impl ChatServer {
         // INP3 RTT state for keepalive
         let rtt_start = Instant::now();
         let mut rtt_id: u32 = 0;
-        let mut rtt_srtt: u32 = 0;
-        let mut rtt_last: u32 = 0;
+        let rtt_srtt: u32 = 0;
+        let rtt_last: u32 = 0;
         let mut rtt_last_send = Instant::now();
         let rtt_interval = Duration::from_secs(30);
 
@@ -396,8 +396,8 @@ impl ChatServer {
                         keepalive_last_send = Instant::now();
                         let connected = session_mgr.linked_sessions();
                         for sid in &connected {
-                            if let Some(chat_conn) = chat_connections.get(sid) {
-                                if let Some(remote) = chat_conn.remote_node() {
+                            if let Some(chat_conn) = chat_connections.get(sid)
+                                && let Some(remote) = chat_conn.remote_node() {
                                     let ka = Message::Keepalive(crate::protocol::KeepaliveMessage {
                                         src_node: our_call_str.clone(),
                                         dest_node: remote.to_string(),
@@ -407,7 +407,6 @@ impl ChatServer {
                                     session_mgr.queue(sid, &encoded);
                                     debug!(session = %sid, remote = %remote, "Sent periodic keepalive");
                                 }
-                            }
                         }
                         // Flush keepalives
                         Self::flush_queued_data(session_mgr, transport).await?;
@@ -452,8 +451,8 @@ impl ChatServer {
                             // Time to try connecting
                             let call = Callsign::from_str(&peer_state.call);
                             if let Some(session_id) = session_mgr.create_outbound(
-                                call.clone(),
-                                call.clone(),
+                                call,
+                                call,
                             ) {
                                 let frames = session_mgr.connect(&session_id);
                                 for frame in frames {
@@ -594,7 +593,7 @@ impl ChatServer {
                         let mut circuit = Circuit::new(circuit_id, peer_call.clone(), false);
                         circuit.state = CircuitState::Connected;
                         state.add_circuit(circuit);
-                        state.add_node_route(circuit_id, &peer_call, &strip_ssid(&peer_call), None);
+                        state.add_node_route(circuit_id, &peer_call, strip_ssid(&peer_call), None);
                         circuit_id
                     };
                     session_circuits.insert(*session_id, session_circuit_id);
@@ -754,8 +753,8 @@ impl ChatServer {
                 let peer_call_to_check = peer_call
                     .or_else(|| peer_info.as_ref().and_then(|(_, n)| n.clone()));
 
-                if let Some(ref call) = peer_call_to_check {
-                    if let Some(peer_state) = peer_states.iter_mut().find(|p| p.call == *call) {
+                if let Some(ref call) = peer_call_to_check
+                    && let Some(peer_state) = peer_states.iter_mut().find(|p| p.call == *call) {
                         match peer_state.phase {
                             PeerPhase::Handshaking => {
                                 // Disconnect before handshake complete - this is a failure
@@ -780,7 +779,6 @@ impl ChatServer {
                             }
                         }
                     }
-                }
             }
 
             SessionEvent::DataReceived(data) => {
@@ -885,11 +883,10 @@ impl ChatServer {
                     // Update peer state to Connected (reset backoff)
                     // This handles both outbound (Handshaking phase) and inbound connections
                     // (where we might still be in Idle or Connecting from a failed outbound attempt)
-                    if let Some(peer_state) = peer_states.iter_mut().find(|p| p.call == peer_call) {
-                        if peer_state.phase != PeerPhase::Connected {
+                    if let Some(peer_state) = peer_states.iter_mut().find(|p| p.call == peer_call)
+                        && peer_state.phase != PeerPhase::Connected {
                             peer_state.handshake_complete();
                         }
-                    }
 
                     // Announce known nodes and existing users to the new peer.
                     // The circuit-based (direct TCP) path does this in handle_circuit_event,
@@ -1255,8 +1252,8 @@ impl ChatServer {
                     }
 
                     ClientCommand::Leave => {
-                        if let Some(client) = client_info {
-                            if client.joined {
+                        if let Some(client) = client_info
+                            && client.joined {
                                 {
                                     let mut state = self.state.write().await;
                                     state.remove_user(&client.user, our_call);
@@ -1276,12 +1273,11 @@ impl ChatServer {
 
                                 broadcast_message_to_clients(client_senders, &leave_msg).await;
                             }
-                        }
                     }
 
                     ClientCommand::SendData { text } => {
-                        if let Some(client) = client_info {
-                            if client.joined {
+                        if let Some(client) = client_info
+                            && client.joined {
                                 let data_msg = Message::Data(crate::protocol::DataMessage {
                                     node: our_call.to_string(),
                                     user: client.user.clone(),
@@ -1297,12 +1293,11 @@ impl ChatServer {
 
                                 broadcast_message_to_clients(client_senders, &data_msg).await;
                             }
-                        }
                     }
 
                     ClientCommand::SendPrivate { to, text } => {
-                        if let Some(client) = client_info {
-                            if client.joined {
+                        if let Some(client) = client_info
+                            && client.joined {
                                 let private_msg = Message::Private(crate::protocol::PrivateMessage {
                                     node: our_call.to_string(),
                                     from: client.user.clone(),
@@ -1319,12 +1314,11 @@ impl ChatServer {
 
                                 broadcast_message_to_clients(client_senders, &private_msg).await;
                             }
-                        }
                     }
 
                     ClientCommand::SetTopic { topic } => {
-                        if let Some(client) = client_info {
-                            if client.joined {
+                        if let Some(client) = client_info
+                            && client.joined {
                                 {
                                     let mut clients = local_clients.write().await;
                                     if let Some(c) = clients.get_mut(&client_id) {
@@ -1350,12 +1344,11 @@ impl ChatServer {
 
                                 broadcast_message_to_clients(client_senders, &topic_msg).await;
                             }
-                        }
                     }
 
                     ClientCommand::SetInfo { name, qth } => {
-                        if let Some(client) = client_info {
-                            if client.joined {
+                        if let Some(client) = client_info
+                            && client.joined {
                                 {
                                     let mut clients = local_clients.write().await;
                                     if let Some(c) = clients.get_mut(&client_id) {
@@ -1390,7 +1383,6 @@ impl ChatServer {
 
                                 broadcast_message_to_clients(client_senders, &info_msg).await;
                             }
-                        }
                     }
 
                     ClientCommand::GetUsers => {
@@ -1424,8 +1416,8 @@ impl ChatServer {
                     clients.remove(&client_id)
                 };
 
-                if let Some(client) = client_info {
-                    if client.joined {
+                if let Some(client) = client_info
+                    && client.joined {
                         {
                             let mut state = self.state.write().await;
                             state.remove_user(&client.user, our_call);
@@ -1446,7 +1438,6 @@ impl ChatServer {
                         broadcast_message_to_clients(client_senders, &leave_msg).await;
                         info!("Local client {} ({}) disconnected", client_id, client.user);
                     }
-                }
             }
         }
 

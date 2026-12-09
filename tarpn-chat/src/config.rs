@@ -215,15 +215,14 @@ impl ClientApiConfig {
                 self.port
             );
         }
-        if let Some(t) = &token {
-            if t.len() < 16 {
+        if let Some(t) = &token
+            && t.len() < 16 {
                 bail!(
                     "client token is {} characters; use at least 16. Generate one \
                      with `openssl rand -base64 32`.",
                     t.len()
                 );
             }
-        }
         Ok(())
     }
 

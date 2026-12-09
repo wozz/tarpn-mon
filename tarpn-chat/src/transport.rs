@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{debug, trace, warn};
 
-use crate::netrom::{Callsign, NetromFrame, NodesBroadcast, NETROM_PID, NODES_SIGNATURE};
+use crate::netrom::{Callsign, NetromFrame, NodesBroadcast, NETROM_PID};
 
 /// Size of the callsign field in wire format (ASCII, space-padded)
 const WIRE_CALL_SIZE: usize = 10;
@@ -248,9 +248,8 @@ impl NetromTransport {
         let call_str = self.our_call.to_string();
         let call_bytes = call_str.as_bytes();
         wire_buf.extend_from_slice(call_bytes);
-        for _ in call_bytes.len()..WIRE_CALL_SIZE {
-            wire_buf.push(b' ');
-        }
+        let padding = WIRE_CALL_SIZE.saturating_sub(call_bytes.len());
+        wire_buf.extend(std::iter::repeat_n(b' ', padding));
 
         // PID
         wire_buf.push(NETROM_PID);
@@ -305,11 +304,11 @@ impl NetromTransport {
         let total_len = u16::from_le_bytes([self.read_buf[0], self.read_buf[1]]) as usize;
 
         // Debug: log first bytes to diagnose framing issues
-        if total_len > MAX_FRAME_SIZE || total_len < 2 + WIRE_CALL_SIZE + 1 + 15 {
+        if !(2 + WIRE_CALL_SIZE + 1 + 15..=MAX_FRAME_SIZE).contains(&total_len) {
             let preview_len = self.read_buf.len().min(32);
             let hex: Vec<String> = self.read_buf[..preview_len].iter().map(|b| format!("{:02x}", b)).collect();
             let ascii: String = self.read_buf[..preview_len].iter().map(|&b| {
-                if b >= 0x20 && b <= 0x7e { b as char } else { '.' }
+                if (0x20..=0x7e).contains(&b) { b as char } else { '.' }
             }).collect();
             warn!(
                 len = total_len,
@@ -405,7 +404,7 @@ impl NetromTransport {
         // Unknown frame type - log and skip
         let hex: Vec<String> = frame_bytes.iter().map(|b| format!("{:02x}", b)).collect();
         let ascii: String = frame_bytes.iter().map(|&b| {
-            if b >= 0x20 && b <= 0x7e { b as char } else { '.' }
+            if (0x20..=0x7e).contains(&b) { b as char } else { '.' }
         }).collect();
         debug!(
             len = frame_bytes.len(),
@@ -459,7 +458,7 @@ impl NetromListener {
         let (stream, peer_addr) = self.listener.accept().await?;
         debug!(peer = %peer_addr, "Accepted NETROMPORT connection");
 
-        NetromTransport::from_stream(stream, self.our_call.clone())
+        NetromTransport::from_stream(stream, self.our_call)
     }
 
     /// Get local address
@@ -521,14 +520,14 @@ mod tests {
         let our_call = Callsign::from_str("TEST1-9");
 
         // Spawn acceptor task
-        let our_call_clone = our_call.clone();
+        let our_call_clone = our_call;
         let accept_handle = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             NetromTransport::from_stream(stream, our_call_clone).unwrap()
         });
 
         // Connect
-        let mut client = NetromTransport::connect(&addr.to_string(), our_call.clone())
+        let mut client = NetromTransport::connect(&addr.to_string(), our_call)
             .await
             .unwrap();
 

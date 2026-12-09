@@ -93,7 +93,7 @@ impl L4Flags {
 }
 
 /// AX.25-format callsign (7 bytes: 6 chars + SSID)
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Callsign {
     /// Raw bytes: 6 shifted ASCII chars + SSID byte
     pub raw: [u8; 7],
@@ -124,28 +124,6 @@ impl Callsign {
         Self { raw }
     }
 
-    /// Convert to display string like "WA2M-9"
-    pub fn to_string(&self) -> String {
-        let mut s = String::with_capacity(10);
-
-        // Extract base callsign (6 chars, shifted right by 1)
-        for i in 0..6 {
-            let c = (self.raw[i] >> 1) as char;
-            if c != ' ' {
-                s.push(c);
-            }
-        }
-
-        // Extract SSID from bits 1-4
-        let ssid = (self.raw[6] >> 1) & 0x0F;
-        if ssid != 0 {
-            s.push('-');
-            s.push_str(&ssid.to_string());
-        }
-
-        s
-    }
-
     /// Create from raw 7-byte AX.25 format
     pub fn from_raw(raw: [u8; 7]) -> Self {
         Self { raw }
@@ -171,13 +149,27 @@ impl Callsign {
 
 impl fmt::Debug for Callsign {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Callsign({})", self.to_string())
+        write!(f, "Callsign({})", self)
     }
 }
 
+/// Formats as "WA2M-9" (SSID omitted when zero).
 impl fmt::Display for Callsign {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.to_string())
+        // Base callsign: 6 chars, each shifted left by 1, space-padded
+        for &b in &self.raw[..6] {
+            let c = (b >> 1) as char;
+            if c != ' ' {
+                write!(f, "{}", c)?;
+            }
+        }
+
+        // SSID lives in bits 1-4 of the last byte
+        let ssid = (self.raw[6] >> 1) & 0x0F;
+        if ssid != 0 {
+            write!(f, "-{}", ssid)?;
+        }
+        Ok(())
     }
 }
 
@@ -476,7 +468,7 @@ impl NodesBroadcast {
         // L3 header with destination "NODES " (broadcast address)
         let dest = Callsign::from_str("NODES");
         let l3 = L3Header {
-            source: self.source.clone(),
+            source: self.source,
             dest,
             ttl: DEFAULT_TTL,
         };
@@ -770,7 +762,7 @@ pub fn create_rtt_request(
 
     NetromFrame {
         l3: L3Header {
-            source: our_call.clone(),
+            source: *our_call,
             dest: Callsign::from_raw(L3RTT_CALL),
             ttl: 2,
         },
@@ -828,8 +820,8 @@ impl NetromFrame {
     ) -> Self {
         let creq = ConnectRequest {
             window,
-            origin_user: our_user.clone(),
-            origin_node: our_node.clone(),
+            origin_user: *our_user,
+            origin_node: *our_node,
             timeout,
             compression: false,
         };
@@ -839,8 +831,8 @@ impl NetromFrame {
 
         Self {
             l3: L3Header {
-                source: our_node.clone(),
-                dest: dest_node.clone(),
+                source: *our_node,
+                dest: *dest_node,
                 ttl: DEFAULT_TTL,
             },
             l4: L4Header {
@@ -873,8 +865,8 @@ impl NetromFrame {
 
         Self {
             l3: L3Header {
-                source: our_node.clone(),
-                dest: dest_node.clone(),
+                source: *our_node,
+                dest: *dest_node,
                 ttl: DEFAULT_TTL,
             },
             l4: L4Header {
@@ -904,8 +896,8 @@ impl NetromFrame {
     ) -> Self {
         Self {
             l3: L3Header {
-                source: our_node.clone(),
-                dest: dest_node.clone(),
+                source: *our_node,
+                dest: *dest_node,
                 ttl: DEFAULT_TTL,
             },
             l4: L4Header {
@@ -933,8 +925,8 @@ impl NetromFrame {
     ) -> Self {
         Self {
             l3: L3Header {
-                source: our_node.clone(),
-                dest: dest_node.clone(),
+                source: *our_node,
+                dest: *dest_node,
                 ttl: DEFAULT_TTL,
             },
             l4: L4Header {
@@ -958,8 +950,8 @@ impl NetromFrame {
     ) -> Self {
         Self {
             l3: L3Header {
-                source: our_node.clone(),
-                dest: dest_node.clone(),
+                source: *our_node,
+                dest: *dest_node,
                 ttl: DEFAULT_TTL,
             },
             l4: L4Header {
@@ -983,8 +975,8 @@ impl NetromFrame {
     ) -> Self {
         Self {
             l3: L3Header {
-                source: our_node.clone(),
-                dest: dest_node.clone(),
+                source: *our_node,
+                dest: *dest_node,
                 ttl: DEFAULT_TTL,
             },
             l4: L4Header {
@@ -1017,8 +1009,8 @@ impl NetromFrame {
     ) -> Self {
         Self {
             l3: L3Header {
-                source: our_node.clone(),
-                dest: dest_node.clone(),
+                source: *our_node,
+                dest: *dest_node,
                 ttl: DEFAULT_TTL,
             },
             l4: L4Header {
