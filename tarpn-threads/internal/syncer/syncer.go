@@ -30,9 +30,11 @@ type Options struct {
 	InitialBackoff    time.Duration
 	MaxBackoff        time.Duration
 	ReadTimeout       time.Duration
-	LiveWindowSec     int64
-	MaxBatchMsgs      int
-	MaxBatchBytes     int
+	LiveWindowSec          int64
+	SyncMaxAgeSec          int64 // Max age of KindChat messages pushed over RF (default 7d = 604800; <0 = unlimited)
+	InitialSyncLookbackSec int64 // New-node lookback before installed_at (default 0 = since install; <0 = use SyncMaxAgeSec)
+	MaxBatchMsgs           int
+	MaxBatchBytes          int
 	SyncOnStartup     bool
 	DisablePeriodicAE bool // Keep true for strict zero-idle RF traffic
 
@@ -63,8 +65,10 @@ func DefaultOptions() Options {
 		InitialBackoff:       15 * time.Second,
 		MaxBackoff:           15 * time.Minute,
 		ReadTimeout:          45 * time.Second,
-		LiveWindowSec:        1800,
-		MaxBatchMsgs:         25,
+		LiveWindowSec:          1800,
+		SyncMaxAgeSec:          7 * 24 * 3600,
+		InitialSyncLookbackSec: 0,
+		MaxBatchMsgs:           25,
 		MaxBatchBytes:        3072,
 		SyncOnStartup:        true,
 		DisablePeriodicAE:    true,
@@ -98,6 +102,11 @@ func (o Options) withDefaults(hasStaticPeers bool) Options {
 	}
 	if o.LiveWindowSec == 0 {
 		o.LiveWindowSec = d.LiveWindowSec
+	}
+	if o.SyncMaxAgeSec == 0 {
+		o.SyncMaxAgeSec = d.SyncMaxAgeSec
+	} else if o.SyncMaxAgeSec < 0 {
+		o.SyncMaxAgeSec = 0 // explicitly unlimited
 	}
 	if o.MaxBatchMsgs == 0 {
 		o.MaxBatchMsgs = d.MaxBatchMsgs
@@ -923,25 +932,37 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			_ = s.store.AdvanceOwnSeqIfBehind(sv.Clock)
 			_ = s.store.ReplacePeerKnown(peer, sv.Clock)
 
-			// Send our StateVec so responder knows what to send us in Phase 2.
+			// Send our StateVec (with SyncSince if CapSyncHorizon negotiated) so responder knows what to send us in Phase 2.
+			var localSince int64
+			if caps&wire.CapSyncHorizon != 0 {
+				localSince = s.localSyncSince(time.Now().Unix())
+			}
 			wn, err := conn.WriteFrame(ctx, wire.Frame{
 				Type:     wire.FrameStateVec,
-				StateVec: &wire.StateVec{Clock: s.store.LocalClock()},
+				StateVec: &wire.StateVec{Clock: s.store.LocalClock(), SyncSince: localSince},
 			}, caps)
 			txTotal += int64(wn)
 			if err != nil {
 				return caps, err
 			}
 
-			// Phase 1: push batches A -> B (live messages first!).
+			// Phase 1: push batches A -> B (live messages first, respecting 7-day / peer sync horizon!).
+			peerMinCreatedAt := s.effectiveSendMinCreatedAt(time.Now().Unix(), sv.SyncSince)
+			skippedToPeer := make(model.VectorClock)
 			for {
 				missing := s.store.LocalClock().Diff(s.store.PeerKnown(peer))
 				if len(missing) == 0 {
 					break
 				}
-				batch, hasMore, err := s.store.SelectMessagesForPeer(missing, s.opts.LiveWindowSec, s.opts.MaxBatchMsgs, s.opts.MaxBatchBytes)
+				batch, skipped, hasMore, err := s.store.SelectMessagesForPeer(missing, s.opts.LiveWindowSec, peerMinCreatedAt, s.opts.MaxBatchMsgs, s.opts.MaxBatchBytes)
 				if err != nil {
 					return caps, err
+				}
+				if len(skipped) > 0 {
+					for orig, rs := range skipped {
+						skippedToPeer[orig] = skippedToPeer[orig].Union(rs)
+					}
+					_ = s.store.MergePeerKnown(peer, skipped)
 				}
 				if len(batch) == 0 {
 					break
@@ -982,6 +1003,10 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			}
 
 			// Signal end of Phase 1 (A -> B done) so B starts Phase 2 (B -> A).
+			var sendSkipped model.VectorClock
+			if caps&wire.CapSyncHorizon != 0 && len(skippedToPeer) > 0 {
+				sendSkipped = skippedToPeer
+			}
 			wn, err = conn.WriteFrame(ctx, wire.Frame{
 				Type: wire.FrameOK,
 				OK: &wire.OK{
@@ -990,6 +1015,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 					Node:            s.store.LocalNode(),
 					Epoch:           s.store.Epoch(),
 					StateHash:       s.store.StateHash(),
+					Skipped:         sendSkipped,
 				},
 			}, caps)
 			txTotal += int64(wn)
@@ -1008,6 +1034,10 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				}
 				switch bf.Type {
 				case wire.FrameOK:
+					if bf.OK != nil && len(bf.OK.Skipped) > 0 {
+						_ = s.store.AddSkipped(bf.OK.Skipped)
+						_ = s.store.MergePeerKnown(peer, bf.OK.Skipped)
+					}
 					if bf.OK != nil && bf.OK.StateHash == s.store.StateHash() {
 						_ = s.store.ReplacePeerKnown(peer, s.store.LocalClock())
 					}
@@ -1175,7 +1205,11 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 			return err
 		}
 
-		// Diff path: send our VectorClock + negotiated version/caps.
+		// Diff path: send our VectorClock + negotiated version/caps + optional SyncSince.
+		var localSince int64
+		if negCaps&wire.CapSyncHorizon != 0 {
+			localSince = s.localSyncSince(time.Now().Unix())
+		}
 		wn, err := conn.WriteFrame(ctx, wire.Frame{
 			Type: wire.FrameStateVec,
 			StateVec: &wire.StateVec{
@@ -1185,6 +1219,7 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 				Node:            s.store.LocalNode(),
 				Epoch:           s.store.Epoch(),
 				Clock:           s.store.LocalClock(),
+				SyncSince:       localSince,
 			},
 		}, negCaps)
 		txTotal += int64(wn)
@@ -1217,6 +1252,10 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 			}
 			switch bf.Type {
 			case wire.FrameOK:
+				if bf.OK != nil && len(bf.OK.Skipped) > 0 {
+					_ = s.store.AddSkipped(bf.OK.Skipped)
+					_ = s.store.MergePeerKnown(peer, bf.OK.Skipped)
+				}
 				goto phase2
 			case wire.FrameMsgBatch:
 				inserted, err := s.store.InsertMessages(bf.MsgBatch.Messages)
@@ -1248,15 +1287,23 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 		}
 
 	phase2:
-		// Phase 2: push batches B -> A (live messages first!).
+		// Phase 2: push batches B -> A (live messages first, respecting 7-day / peer sync horizon!).
+		peerMinCreatedAt := s.effectiveSendMinCreatedAt(time.Now().Unix(), svFrame.StateVec.SyncSince)
+		skippedToPeer := make(model.VectorClock)
 		for {
 			missing := s.store.LocalClock().Diff(s.store.PeerKnown(peer))
 			if len(missing) == 0 {
 				break
 			}
-			batch, hasMore, err := s.store.SelectMessagesForPeer(missing, s.opts.LiveWindowSec, s.opts.MaxBatchMsgs, s.opts.MaxBatchBytes)
+			batch, skipped, hasMore, err := s.store.SelectMessagesForPeer(missing, s.opts.LiveWindowSec, peerMinCreatedAt, s.opts.MaxBatchMsgs, s.opts.MaxBatchBytes)
 			if err != nil {
 				return err
+			}
+			if len(skipped) > 0 {
+				for orig, rs := range skipped {
+					skippedToPeer[orig] = skippedToPeer[orig].Union(rs)
+				}
+				_ = s.store.MergePeerKnown(peer, skipped)
 			}
 			if len(batch) == 0 {
 				break
@@ -1293,6 +1340,10 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 			}
 		}
 
+		var sendSkipped model.VectorClock
+		if negCaps&wire.CapSyncHorizon != 0 && len(skippedToPeer) > 0 {
+			sendSkipped = skippedToPeer
+		}
 		wn, err = conn.WriteFrame(ctx, wire.Frame{
 			Type: wire.FrameOK,
 			OK: &wire.OK{
@@ -1301,6 +1352,7 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 				Node:            s.store.LocalNode(),
 				Epoch:           s.store.Epoch(),
 				StateHash:       s.store.StateHash(),
+				Skipped:         sendSkipped,
 			},
 		}, negCaps)
 		txTotal += int64(wn)
@@ -1376,4 +1428,29 @@ func (s *Syncer) setPeerNeg(pr *peerRuntime, proto uint8, caps uint32) {
 	defer s.mu.Unlock()
 	pr.negProto = proto
 	pr.negCaps = caps
+}
+
+func (s *Syncer) localSyncSince(now int64) int64 {
+	var since int64
+	if s.opts.SyncMaxAgeSec > 0 {
+		since = now - s.opts.SyncMaxAgeSec
+	}
+	if inst := s.store.InstalledAt(); inst > 0 && s.opts.InitialSyncLookbackSec >= 0 {
+		installSince := inst - s.opts.InitialSyncLookbackSec
+		if installSince > since {
+			since = installSince
+		}
+	}
+	return since
+}
+
+func (s *Syncer) effectiveSendMinCreatedAt(now int64, peerSyncSince int64) int64 {
+	var cutoff int64
+	if s.opts.SyncMaxAgeSec > 0 {
+		cutoff = now - s.opts.SyncMaxAgeSec
+	}
+	if peerSyncSince > cutoff {
+		cutoff = peerSyncSince
+	}
+	return cutoff
 }

@@ -21,9 +21,11 @@ type SyncConfig struct {
 	InitialBackoffSec *int  `json:"initial_backoff_sec,omitempty"`
 	MaxBackoffSec     *int  `json:"max_backoff_sec,omitempty"`
 	ReadTimeoutSec    *int  `json:"read_timeout_sec,omitempty"`
-	LiveWindowSec     int64 `json:"live_window_sec,omitempty"`
-	MaxBatchMsgs      int   `json:"max_batch_msgs,omitempty"`
-	MaxBatchBytes     int   `json:"max_batch_bytes,omitempty"`
+	LiveWindowSec          int64  `json:"live_window_sec,omitempty"`
+	SyncMaxAgeSec          *int64 `json:"sync_max_age_sec,omitempty"`          // default 604800 (7 days); 0 = unlimited
+	InitialSyncLookbackSec *int64 `json:"initial_sync_lookback_sec,omitempty"` // default 0 (since install); -1 = use sync_max_age_sec
+	MaxBatchMsgs           int    `json:"max_batch_msgs,omitempty"`
+	MaxBatchBytes          int    `json:"max_batch_bytes,omitempty"`
 	SyncOnStartup     *bool `json:"sync_on_startup,omitempty"`
 }
 
@@ -146,6 +148,16 @@ func (c Config) SyncerOptions() syncer.Options {
 	}
 	if c.Sync.LiveWindowSec > 0 {
 		opts.LiveWindowSec = c.Sync.LiveWindowSec
+	}
+	if c.Sync.SyncMaxAgeSec != nil {
+		if *c.Sync.SyncMaxAgeSec <= 0 {
+			opts.SyncMaxAgeSec = -1 // explicitly unlimited
+		} else {
+			opts.SyncMaxAgeSec = *c.Sync.SyncMaxAgeSec
+		}
+	}
+	if c.Sync.InitialSyncLookbackSec != nil {
+		opts.InitialSyncLookbackSec = *c.Sync.InitialSyncLookbackSec
 	}
 	if c.Sync.MaxBatchMsgs > 0 {
 		opts.MaxBatchMsgs = c.Sync.MaxBatchMsgs

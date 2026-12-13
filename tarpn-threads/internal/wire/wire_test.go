@@ -186,3 +186,52 @@ func TestSingleMessageAndBacklogWireBudget(t *testing.T) {
 	t.Logf("20-msg backlog: raw body=%dB -> on-air wire=%dB (%.1f B/msg, %.1f%% of raw)",
 		raw, len(bline), float64(len(bline))/20.0, float64(len(bline))*100/float64(raw))
 }
+
+func TestSyncHorizonWireRoundTrip(t *testing.T) {
+	vc := model.VectorClock{
+		{Node: "WA2M-2", Epoch: 1}: {{Start: 1, End: 500}},
+	}
+	svLine, err := EncodeLine(Frame{
+		Type: FrameStateVec,
+		StateVec: &StateVec{
+			HasNegotiation:  true,
+			NegotiatedProto: 1,
+			NegotiatedCaps:  DefaultCaps,
+			Node:            "WA2M-2",
+			Epoch:           1,
+			Clock:           vc,
+			SyncSince:       1790000000,
+		},
+	}, DefaultCaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSV, err := DecodeLine(svLine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSV.StateVec == nil || gotSV.StateVec.SyncSince != 1790000000 {
+		t.Fatalf("expected SyncSince=1790000000, got %+v", gotSV.StateVec)
+	}
+
+	okLine, err := EncodeLine(Frame{
+		Type: FrameOK,
+		OK: &OK{
+			NegotiatedProto: 1,
+			NegotiatedCaps:  DefaultCaps,
+			Node:            "WA2M-2",
+			Epoch:           1,
+			Skipped:         vc,
+		},
+	}, DefaultCaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotOK, err := DecodeLine(okLine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOK.OK == nil || gotOK.OK.Skipped[model.Origin{Node: "WA2M-2", Epoch: 1}].Count() != 500 {
+		t.Fatalf("expected Skipped 1..500, got %+v", gotOK.OK)
+	}
+}

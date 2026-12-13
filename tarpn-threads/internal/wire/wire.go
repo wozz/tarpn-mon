@@ -18,8 +18,9 @@ const (
 	CapDeflate       uint32 = 1 << 0
 	CapDeflateDictV1 uint32 = 1 << 1
 	CapBinary        uint32 = 1 << 2 // reserved for future 8-bit clean transports
+	CapSyncHorizon   uint32 = 1 << 3 // supports StateVec.SyncSince and OK.Skipped
 
-	DefaultCaps uint32 = CapDeflate | CapDeflateDictV1
+	DefaultCaps uint32 = CapDeflate | CapDeflateDictV1 | CapSyncHorizon
 
 	FramePrefix      = '!'
 	MaxRawFrameBytes = 32768
@@ -77,6 +78,7 @@ type OK struct {
 	Node            string
 	Epoch           uint16
 	StateHash       [8]byte
+	Skipped         model.VectorClock // optional ranges skipped due to peer/local sync horizon
 }
 
 type StateVec struct {
@@ -86,6 +88,7 @@ type StateVec struct {
 	Node            string
 	Epoch           uint16
 	Clock           model.VectorClock
+	SyncSince       int64 // optional min created_at Unix timestamp for KindChat backlog
 }
 
 type MsgBatch struct {
@@ -445,6 +448,9 @@ func encodeOK(ok *OK) ([]byte, error) {
 	w.str(model.NormalizeCall(ok.Node))
 	w.u16(ok.Epoch)
 	w.buf.Write(ok.StateHash[:])
+	if len(ok.Skipped) > 0 {
+		writeVectorClock(&w, ok.Skipped)
+	}
 	return w.buf.Bytes(), nil
 }
 
@@ -477,6 +483,13 @@ func decodeOK(b []byte) (*OK, error) {
 		Epoch:           epoch,
 	}
 	copy(ok.StateHash[:], sh)
+	if len(r.b) > 0 {
+		skipped, err := readVectorClock(r)
+		if err != nil {
+			return nil, err
+		}
+		ok.Skipped = skipped
+	}
 	return ok, nil
 }
 
@@ -578,6 +591,9 @@ func encodeStateVec(sv *StateVec) ([]byte, error) {
 		w.u8(0)
 	}
 	writeVectorClock(&w, sv.Clock)
+	if sv.SyncSince > 0 {
+		w.uvar(uint64(sv.SyncSince))
+	}
 	return w.buf.Bytes(), nil
 }
 
@@ -615,6 +631,13 @@ func decodeStateVec(b []byte) (*StateVec, error) {
 		return nil, err
 	}
 	sv.Clock = vc
+	if len(r.b) > 0 {
+		since, err := r.uvar()
+		if err != nil {
+			return nil, err
+		}
+		sv.SyncSince = int64(since)
+	}
 	return sv, nil
 }
 

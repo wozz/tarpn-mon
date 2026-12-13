@@ -303,3 +303,146 @@ func statusByCall(list []PeerStatus) map[string]PeerStatus {
 	}
 	return out
 }
+
+func TestSyncHorizonNewNodeAndSevenDayCutoff(t *testing.T) {
+	net := transport.NewMemNetwork()
+	dir := t.TempDir()
+
+	now := time.Now().Unix()
+	day := int64(86400)
+
+	// Existing node A has 3 months of history:
+	//   - old display name (30d ago, latest LWW -> MUST sync to both new & returning nodes)
+	//   - 5 ancient chat messages (14d ago -> MUST be skipped by both returning 7d node & new node)
+	//   - 4 recent chat messages (2d ago -> MUST sync to returning 7d node, MUST be skipped by brand-new node!)
+	stA, err := store.Open(filepath.Join(dir, "a.db"), "NODEA-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stA.Close()
+	_ = stA.SetInstalledAt(0)
+
+	seed := []model.Message{
+		{ID: model.MsgID{Node: "NODEA-2", Epoch: 1, Seq: 1}, Author: "NODEA", CreatedAt: now - 30*day, Kind: model.KindSetName, Body: "Alice"},
+	}
+	for i := uint32(2); i <= 6; i++ {
+		seed = append(seed, model.Message{
+			ID:        model.MsgID{Node: "NODEA-2", Epoch: 1, Seq: i},
+			Author:    "NODEA",
+			CreatedAt: now - 14*day + int64(i),
+			Kind:      model.KindChat,
+			Body:      "Two week old chat message",
+		})
+	}
+	for i := uint32(7); i <= 10; i++ {
+		seed = append(seed, model.Message{
+			ID:        model.MsgID{Node: "NODEA-2", Epoch: 1, Seq: i},
+			Author:    "NODEA",
+			CreatedAt: now - 2*day + int64(i),
+			Kind:      model.KindChat,
+			Body:      "Two day old chat message",
+		})
+	}
+	if _, err := stA.InsertMessages(seed); err != nil {
+		t.Fatal(err)
+	}
+
+	// Brand-new node B installs right now (installed_at = now, default initial_sync_lookback_sec = 0).
+	stB, err := store.Open(filepath.Join(dir, "b.db"), "NODEB-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stB.Close()
+
+	// Returning node C was installed 60 days ago and was offline for 3 weeks (default 7-day sync_max_age_sec).
+	stC, err := store.Open(filepath.Join(dir, "c.db"), "NODEC-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stC.Close()
+	_ = stC.SetInstalledAt(now - 60*day)
+
+	fastOpts := func() Options {
+		return Options{
+			DiscoveryMode:          DiscoveryModeStatic,
+			LingerDuration:         50 * time.Millisecond,
+			RelayCoalesce:          15 * time.Millisecond,
+			BatchPause:             5 * time.Millisecond,
+			GlareDelay:             30 * time.Millisecond,
+			InitialBackoff:         80 * time.Millisecond,
+			MaxBackoff:             250 * time.Millisecond,
+			ReadTimeout:            2 * time.Second,
+			SyncMaxAgeSec:          7 * day,
+			InitialSyncLookbackSec: 0,
+			SyncOnStartup:          true,
+		}
+	}
+
+	syA := New(stA, net.NodeTransport("NODEA-2"), []transport.PeerConfig{
+		{Call: "NODEB-2"},
+		{Call: "NODEC-2"},
+	}, fastOpts(), nil)
+	syB := New(stB, net.NodeTransport("NODEB-2"), []transport.PeerConfig{{Call: "NODEA-2"}}, fastOpts(), nil)
+	syC := New(stC, net.NodeTransport("NODEC-2"), []transport.PeerConfig{{Call: "NODEA-2"}}, fastOpts(), nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = syA.Start(ctx)
+	_ = syB.Start(ctx)
+	_ = syC.Start(ctx)
+	defer syA.Stop()
+	defer syB.Stop()
+	defer syC.Stop()
+
+	// Wait until all 3 nodes agree on StateHash()!
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if stA.StateHash() == stB.StateHash() && stA.StateHash() == stC.StateHash() {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if stA.StateHash() != stB.StateHash() || stA.StateHash() != stC.StateHash() {
+		t.Fatalf("expected matching StateHash after horizon fast-forward: A=%x B=%x C=%x",
+			stA.StateHash(), stB.StateHash(), stC.StateHash())
+	}
+
+	// Brand-new node B: 0 old chat messages, HAS display name "Alice"!
+	threadsB, _ := stB.ListThreads(50)
+	namesB, _ := stB.DisplayNames()
+	if len(threadsB) != 0 {
+		t.Fatalf("brand-new node B should have 0 pre-install chat threads, got %d", len(threadsB))
+	}
+	if namesB["NODEA"] != "Alice" {
+		t.Fatalf("brand-new node B should still receive latest display name Alice, got %+v", namesB)
+	}
+
+	// Returning node C (offline 3 weeks): ONLY the 4 chat messages within 7 days + display name "Alice"!
+	threadsC, _ := stC.ListThreads(50)
+	namesC, _ := stC.DisplayNames()
+	if len(threadsC) != 4 {
+		t.Fatalf("returning node C should receive exactly 4 chat msgs from last 7d (skipping 14d old), got %d", len(threadsC))
+	}
+	if namesC["NODEA"] != "Alice" {
+		t.Fatalf("returning node C should receive display name Alice, got %+v", namesC)
+	}
+
+	// Verify live chat posted AFTER brand-new node B joined syncs cleanly to both B and C!
+	if _, err := syA.PostLocalMessage("NODEA", "Welcome to the network!", "", nil, nil, model.KindChat, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		tb, _ := stB.ListThreads(50)
+		tc, _ := stC.ListThreads(50)
+		if len(tb) == 1 && len(tc) == 5 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	tb, _ := stB.ListThreads(50)
+	tc, _ := stC.ListThreads(50)
+	if len(tb) != 1 || len(tc) != 5 {
+		t.Fatalf("expected live post to reach B (1 thread) and C (5 threads), got B=%d C=%d", len(tb), len(tc))
+	}
+}

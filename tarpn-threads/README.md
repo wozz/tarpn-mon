@@ -3,7 +3,7 @@
 Store-and-forward, threaded packet chat designed for slow, intermittent 300–9600 baud TARPN amateur radio links.
 
 * **Drop-in on BOTH stock TARPN nodes and `tarpn-node`** — zero `bpq32.cfg` edits on stock TARPN, leaves LinBPQ's built-in `CHAT` untouched, and survives `tarpn update` and `tarpn config`.
-* **Store-and-forward** — network partitions never split chat; backlogs converge automatically when links heal using compact range-set anti-entropy.
+* **Store-and-forward** — network partitions never split chat; backlogs converge automatically when links heal using compact range-set anti-entropy, bounded by a **7-day RF sync horizon** (`sync.sync_max_age_sec`, default `604800`) and **since-install** default for brand-new nodes (`sync.initial_sync_lookback_sec`, default `0`) while keeping full local history on disk and always syncing latest display names & topology.
 * **Minimal on-air traffic** — **0 bytes/sec idle RF traffic**, preset-dictionary DEFLATE + Base91 wire framing, loop/diamond deduplication, live-over-backlog priority.
 * **Automatic peer discovery & least-hop overlay routing** (with an explicit **static routing mode** when operators prefer hand-edited peers).
 * **Slack-style threading + multi-user/bot support** — one-level threads, specific-message `reply_to`, post-hoc thread titles, display names, dual timestamps (`delayed by`), `{ } Raw` message inspector, `@` mentions (including `WA2M-BOT` style handles), and an HTTP/WebSocket API.

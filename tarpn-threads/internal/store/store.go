@@ -18,7 +18,7 @@ import (
 	"tarpn-threads/internal/model"
 )
 
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 // NodeAnnounceRecord is the latest LWW KindNodeAnnounce record per origin node.
 type NodeAnnounceRecord struct {
@@ -71,14 +71,16 @@ type ThreadSummary struct {
 
 // Store persists messages, range-set watermarks, and peer states in SQLite (WAL).
 type Store struct {
-	db        *sql.DB
-	localNode string
-	epoch     uint16
+	db          *sql.DB
+	localNode   string
+	epoch       uint16
+	installedAt int64
 
-	mu         sync.RWMutex
-	nextSeq    uint32
-	localClock model.VectorClock
-	peerKnown  map[string]model.VectorClock
+	mu           sync.RWMutex
+	nextSeq      uint32
+	localClock   model.VectorClock
+	skippedClock model.VectorClock
+	peerKnown    map[string]model.VectorClock
 }
 
 // Open opens (or initializes and migrates) the SQLite store for localNode.
@@ -110,10 +112,11 @@ func Open(dbPath, localNode string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:         db,
-		localNode:  localNode,
-		localClock: make(model.VectorClock),
-		peerKnown:  make(map[string]model.VectorClock),
+		db:           db,
+		localNode:    localNode,
+		localClock:   make(model.VectorClock),
+		skippedClock: make(model.VectorClock),
+		peerKnown:    make(map[string]model.VectorClock),
 	}
 	if err := s.initMetaAndCaches(); err != nil {
 		db.Close()
@@ -126,8 +129,20 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) LocalNode() string { return s.localNode }
-func (s *Store) Epoch() uint16     { return s.epoch }
+func (s *Store) LocalNode() string  { return s.localNode }
+func (s *Store) Epoch() uint16      { return s.epoch }
+func (s *Store) InstalledAt() int64 { s.mu.RLock(); defer s.mu.RUnlock(); return s.installedAt }
+
+// SetInstalledAt overrides the persisted installed_at timestamp (primarily for tests or admin tools).
+func (s *Store) SetInstalledAt(ts int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.db.Exec(`REPLACE INTO meta(key, value) VALUES ('installed_at', ?)`, strconv.FormatInt(ts, 10)); err != nil {
+		return err
+	}
+	s.installedAt = ts
+	return nil
+}
 
 func migrate(db *sql.DB) error {
 	var userVer int
@@ -224,6 +239,30 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if userVer < 3 {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS skipped_ranges (
+				origin_node TEXT NOT NULL,
+				epoch INTEGER NOT NULL,
+				ranges_json TEXT NOT NULL,
+				PRIMARY KEY (origin_node, epoch)
+			)`,
+			`PRAGMA user_version = 3`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.Exec(q); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration v3 failed: %w", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -279,6 +318,28 @@ func (s *Store) initMetaAndCaches() error {
 		}
 	}
 
+	// Load or initialize installed_at in meta.
+	// Brand-new empty DBs record installed_at = now so initial sync defaults to "since install".
+	// Upgraded DBs that already have messages default installed_at = 0 (rolling 7-day horizon).
+	var instStr string
+	err = s.db.QueryRow(`SELECT value FROM meta WHERE key = 'installed_at'`).Scan(&instStr)
+	if err == sql.ErrNoRows {
+		var msgCount int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&msgCount)
+		if msgCount == 0 {
+			s.installedAt = time.Now().Unix()
+		} else {
+			s.installedAt = 0
+		}
+		if _, err := s.db.Exec(`REPLACE INTO meta(key, value) VALUES ('installed_at', ?)`, strconv.FormatInt(s.installedAt, 10)); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else {
+		s.installedAt, _ = strconv.ParseInt(instStr, 10, 64)
+	}
+
 	// Rebuild localClock from messages table.
 	rows, err := s.db.Query(`SELECT origin_node, epoch, seq FROM messages ORDER BY origin_node, epoch, seq`)
 	if err != nil {
@@ -297,6 +358,35 @@ func (s *Store) initMetaAndCaches() error {
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	// Load intentionally-skipped ranges (from sync horizon / initial join) and merge into localClock
+	// so StateHash() matches peers in 1 RTT without ever transferring ancient history.
+	srows, err := s.db.Query(`SELECT origin_node, epoch, ranges_json FROM skipped_ranges`)
+	if err != nil {
+		return err
+	}
+	defer srows.Close()
+	for srows.Next() {
+		var onode, rjson string
+		var ep int
+		if err := srows.Scan(&onode, &ep, &rjson); err != nil {
+			return err
+		}
+		var pairs [][2]uint32
+		if err := json.Unmarshal([]byte(rjson), &pairs); err != nil {
+			continue
+		}
+		orig := model.Origin{Node: onode, Epoch: uint16(ep)}
+		var rs model.RangeSet
+		for _, p := range pairs {
+			rs.AddRange(p[0], p[1])
+		}
+		s.skippedClock[orig] = rs
+		s.localClock[orig] = s.localClock[orig].Union(rs)
+	}
+	if err := srows.Err(); err != nil {
 		return err
 	}
 
@@ -612,9 +702,127 @@ func (s *Store) GetPeerStats(peer string) PeerStat {
 
 // SelectMessagesForPeer fetches messages in `missing` ordered with live messages first,
 // then newer backlog chunks, bounded by maxMsgs and maxRawBytes.
-func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec int64, maxMsgs int, maxRawBytes int) ([]model.Message, bool, error) {
+// AddSkipped persists intentionally skipped seq ranges (outside our sync horizon or pre-install)
+// and merges them into localClock so StateHash matches peers without re-requesting old history.
+func (s *Store) AddSkipped(vc model.VectorClock) error {
+	if len(vc) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for orig, rs := range vc {
+		if len(rs) == 0 {
+			continue
+		}
+		merged := s.skippedClock[orig].Union(rs)
+		pairs := make([][2]uint32, len(merged))
+		for i, rg := range merged {
+			pairs[i] = [2]uint32{rg.Start, rg.End}
+		}
+		b, err := json.Marshal(pairs)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`REPLACE INTO skipped_ranges(origin_node, epoch, ranges_json) VALUES (?, ?, ?)`,
+			orig.Node, orig.Epoch, string(b)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		s.skippedClock[orig] = merged
+		s.localClock[orig] = s.localClock[orig].Union(merged)
+	}
+	return tx.Commit()
+}
+
+// latestControlIDsLocked returns the winning LWW MsgIDs for KindSetName (per author),
+// KindNodeAnnounce (per origin_node), and KindSetThreadTitle (per thread_root).
+func (s *Store) latestControlIDsLocked() (map[model.MsgID]bool, error) {
+	keep := make(map[model.MsgID]bool)
+
+	// Latest KindSetName per author.
+	rows, err := s.db.Query(`SELECT origin_node, epoch, seq, author FROM messages
+		WHERE kind = ?
+		ORDER BY created_at ASC, origin_node ASC, epoch ASC, seq ASC`, model.KindSetName)
+	if err != nil {
+		return nil, err
+	}
+	nameWin := make(map[string]model.MsgID)
+	for rows.Next() {
+		var node, author string
+		var ep, seq int
+		if err := rows.Scan(&node, &ep, &seq, &author); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		nameWin[model.NormalizeCall(author)] = model.MsgID{Node: node, Epoch: uint16(ep), Seq: uint32(seq)}
+	}
+	rows.Close()
+	for _, id := range nameWin {
+		keep[id] = true
+	}
+
+	// Latest KindNodeAnnounce per origin_node.
+	rows, err = s.db.Query(`SELECT origin_node, epoch, seq FROM messages
+		WHERE kind = ?
+		ORDER BY created_at ASC, epoch ASC, seq ASC`, model.KindNodeAnnounce)
+	if err != nil {
+		return nil, err
+	}
+	annWin := make(map[string]model.MsgID)
+	for rows.Next() {
+		var node string
+		var ep, seq int
+		if err := rows.Scan(&node, &ep, &seq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		annWin[model.NormalizeCall(node)] = model.MsgID{Node: node, Epoch: uint16(ep), Seq: uint32(seq)}
+	}
+	rows.Close()
+	for _, id := range annWin {
+		keep[id] = true
+	}
+
+	// Latest KindSetThreadTitle per thread_root.
+	rows, err = s.db.Query(`SELECT origin_node, epoch, seq, thread_root_node, thread_root_epoch, thread_root_seq
+		FROM messages
+		WHERE kind = ? AND thread_root_node IS NOT NULL
+		ORDER BY created_at ASC, origin_node ASC, epoch ASC, seq ASC`, model.KindSetThreadTitle)
+	if err != nil {
+		return nil, err
+	}
+	titleWin := make(map[model.MsgID]model.MsgID)
+	for rows.Next() {
+		var node, trNode string
+		var ep, seq, trEp, trSeq int
+		if err := rows.Scan(&node, &ep, &seq, &trNode, &trEp, &trSeq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rootID := model.MsgID{Node: trNode, Epoch: uint16(trEp), Seq: uint32(trSeq)}
+		titleWin[rootID] = model.MsgID{Node: node, Epoch: uint16(ep), Seq: uint32(seq)}
+	}
+	rows.Close()
+	for _, id := range titleWin {
+		keep[id] = true
+	}
+
+	return keep, nil
+}
+
+// SelectMessagesForPeer fetches messages missing at a peer, skipping KindChat (and superseded control
+// records) older than minChatCreatedAt while always preserving the latest LWW control state
+// (display names, node announcements, thread titles). Returns the prioritized batch, any skipped IDs
+// so the peer can fast-forward its clock cleanly, and whether more eligible messages remain.
+func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec int64, minChatCreatedAt int64, maxMsgs int, maxRawBytes int) ([]model.Message, model.VectorClock, bool, error) {
 	if len(missing) == 0 {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	if maxMsgs <= 0 {
 		maxMsgs = 25
@@ -626,7 +834,17 @@ func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec i
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	var latestCtrl map[model.MsgID]bool
+	if minChatCreatedAt > 0 {
+		var err error
+		latestCtrl, err = s.latestControlIDsLocked()
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
+
 	var candidates []model.Message
+	var skipped model.VectorClock
 	for origin, rs := range missing {
 		for _, rg := range rs {
 			rows, err := s.db.Query(`SELECT origin_node, epoch, seq, author, created_at, received_at,
@@ -637,13 +855,23 @@ func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec i
 				WHERE origin_node = ? AND epoch = ? AND seq BETWEEN ? AND ?
 				ORDER BY seq ASC`, origin.Node, origin.Epoch, rg.Start, rg.End)
 			if err != nil {
-				return nil, false, err
+				return nil, nil, false, err
 			}
 			for rows.Next() {
 				m, err := scanMessage(rows)
 				if err != nil {
 					rows.Close()
-					return nil, false, err
+					return nil, nil, false, err
+				}
+				if minChatCreatedAt > 0 && m.CreatedAt < minChatCreatedAt {
+					// Always sync the latest LWW control state (names, topology, titles) regardless of age.
+					if !latestCtrl[m.ID] {
+						if skipped == nil {
+							skipped = make(model.VectorClock)
+						}
+						skipped.Add(m.ID)
+						continue
+					}
 				}
 				candidates = append(candidates, m)
 			}
@@ -651,7 +879,7 @@ func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec i
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, false, nil
+		return nil, skipped, false, nil
 	}
 
 	cutoff := time.Now().Unix() - liveWindowSec
@@ -701,7 +929,7 @@ func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec i
 		}
 		return batch[i].ID.Seq < batch[j].ID.Seq
 	})
-	return batch, hasMore, nil
+	return batch, skipped, hasMore, nil
 }
 
 // ListUsers returns all known operators (from chat & control messages) with LWW display names.

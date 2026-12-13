@@ -119,7 +119,7 @@ func TestStoreLivePreemptsBacklog(t *testing.T) {
 	}
 
 	missing := st.LocalClock()
-	batch, hasMore, err := st.SelectMessagesForPeer(missing, 1800, 3, 4096)
+	batch, _, hasMore, err := st.SelectMessagesForPeer(missing, 1800, 0, 3, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,5 +174,52 @@ func TestControlMessagesDisplayNameAndThreadTitle(t *testing.T) {
 	threads, err := st.ListThreads(50)
 	if err != nil || len(threads) != 1 || threads[0].Title != "70cm Yagi Build" {
 		t.Fatalf("expected ListThreads to include effective title and hide control messages, got %+v err=%v", threads, err)
+	}
+}
+
+func TestStoreSyncHorizonPreservesLatestControlState(t *testing.T) {
+	st, err := Open(":memory:", "WA2M-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	day := int64(86400)
+	annBody, _ := model.EncodeNodeAnnouncement(model.NodeAnnouncement{DialCall: "WA2M-5", DirectConnect: true, Neighbors: []string{"NF4L-2"}})
+
+	msgs := []model.Message{
+		// Superseded old display name (30 days ago) -> should be skipped
+		{ID: model.MsgID{Node: "WA2M-2", Epoch: 1, Seq: 1}, Author: "WA2M", CreatedAt: now - 30*day, Kind: model.KindSetName, Body: "Michael"},
+		// Latest display name (20 days ago) -> MUST still sync even though > 7 days old!
+		{ID: model.MsgID{Node: "WA2M-2", Epoch: 1, Seq: 2}, Author: "WA2M", CreatedAt: now - 20*day, Kind: model.KindSetName, Body: "Mike"},
+		// Latest node announce (20 days ago) -> MUST still sync!
+		{ID: model.MsgID{Node: "WA2M-2", Epoch: 1, Seq: 3}, Author: "WA2M", CreatedAt: now - 20*day, Kind: model.KindNodeAnnounce, Body: annBody},
+		// Old chat (10 days ago) -> should be skipped under 7-day cutoff
+		{ID: model.MsgID{Node: "WA2M-2", Epoch: 1, Seq: 4}, Author: "WA2M", CreatedAt: now - 10*day, Kind: model.KindChat, Body: "Ancient chat"},
+		// Recent chat (2 days ago) -> should sync under 7-day cutoff
+		{ID: model.MsgID{Node: "WA2M-2", Epoch: 1, Seq: 5}, Author: "WA2M", CreatedAt: now - 2*day, Kind: model.KindChat, Body: "Recent chat"},
+	}
+	if _, err := st.InsertMessages(msgs); err != nil {
+		t.Fatal(err)
+	}
+
+	batch, skipped, hasMore, err := st.SelectMessagesForPeer(st.LocalClock(), 1800, now-7*day, 25, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasMore {
+		t.Fatalf("expected hasMore=false")
+	}
+	gotIDs := map[uint32]bool{}
+	for _, m := range batch {
+		gotIDs[m.ID.Seq] = true
+	}
+	if !gotIDs[2] || !gotIDs[3] || !gotIDs[5] || gotIDs[1] || gotIDs[4] {
+		t.Fatalf("expected seqs {2,3,5} eligible and {1,4} skipped, got batch=%v skipped=%+v", gotIDs, skipped)
+	}
+	orig := model.Origin{Node: "WA2M-2", Epoch: 1}
+	if !skipped[orig].Contains(1) || !skipped[orig].Contains(4) || skipped[orig].Contains(2) || skipped[orig].Contains(5) {
+		t.Fatalf("unexpected skipped ranges: %+v", skipped)
 	}
 }
