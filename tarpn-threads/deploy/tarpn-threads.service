@@ -1,0 +1,25 @@
+[Unit]
+Description=TARPN Threads Store-and-Forward Packet Chat
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+RuntimeDirectory=tarpn-threads
+RuntimeDirectoryMode=0755
+StateDirectory=tarpn-threads
+ExecStart=/usr/local/bin/tarpn-threads --config /etc/tarpn-threads/config.json
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tarpn-threads
+
+[Install]
+WantedBy=multi-user.target

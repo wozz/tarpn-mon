@@ -1,0 +1,75 @@
+{
+  "control_addr": ":9000",
+  "links": [
+    {
+      "id": "1-2",
+      "a_listen_port": 20102,
+      "a_target": "172.22.0.11:10093",
+      "b_listen_port": 20201,
+      "b_target": "172.22.0.12:10093",
+      "baud": 300,
+      "txdelay_ms": 200,
+      "loss_pct": 0.0
+    },
+    {
+      "id": "2-3",
+      "a_listen_port": 20203,
+      "a_target": "172.22.0.12:10094",
+      "b_listen_port": 20302,
+      "b_target": "172.22.0.13:10093",
+      "baud": 1200,
+      "txdelay_ms": 120,
+      "loss_pct": 0.0
+    },
+    {
+      "id": "2-4",
+      "a_listen_port": 20204,
+      "a_target": "172.22.0.12:10095",
+      "b_listen_port": 20402,
+      "b_target": "172.22.0.14:10093",
+      "baud": 300,
+      "txdelay_ms": 200,
+      "loss_pct": 0.0
+    },
+    {
+      "id": "3-5",
+      "a_listen_port": 20305,
+      "a_target": "172.22.0.13:10094",
+      "b_listen_port": 20503,
+      "b_target": "172.22.0.15:10093",
+      "baud": 9600,
+      "txdelay_ms": 50,
+      "loss_pct": 0.0
+    },
+    {
+      "id": "4-5",
+      "a_listen_port": 20405,
+      "a_target": "172.22.0.14:10094",
+      "b_listen_port": 20504,
+      "b_target": "172.22.0.15:10094",
+      "baud": 1200,
+      "txdelay_ms": 120,
+      "loss_pct": 0.0
+    },
+    {
+      "id": "5-6",
+      "a_listen_port": 20506,
+      "a_target": "172.22.0.15:10095",
+      "b_listen_port": 20605,
+      "b_target": "172.22.0.16:10093",
+      "baud": 1200,
+      "txdelay_ms": 120,
+      "loss_pct": 0.0
+    },
+    {
+      "id": "6-7",
+      "a_listen_port": 20607,
+      "a_target": "172.22.0.16:10094",
+      "b_listen_port": 20706,
+      "b_target": "172.22.0.17:10093",
+      "baud": 1200,
+      "txdelay_ms": 120,
+      "loss_pct": 0.0
+    }
+  ]
+}

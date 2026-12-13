@@ -1,0 +1,32 @@
+{
+  "node_call": "N0CALL-2",
+  "default_author": "N0CALL",
+  "db_path": "/var/lib/tarpn-threads/threads.db",
+  "http_addr": ":8514",
+  "linbpq": {
+    "host": "127.0.0.1",
+    "telnet_port": 8010,
+    "monitor_port": 8011,
+    "listen_unix": "/run/tarpn-threads/tchat.sock",
+    "user": "N0CALL",
+    "password": "p",
+    "num_ports": 12
+  },
+  "discovery": {
+    "mode": "static"
+  },
+  "peers": [
+    {
+      "call": "NEIGHBOR1-2",
+      "mode": "l2",
+      "port": 1,
+      "command": "TCHAT"
+    },
+    {
+      "call": "WA2M-2",
+      "dial_call": "WA2M-5",
+      "direct_connect": true,
+      "mode": "netrom"
+    }
+  ]
+}

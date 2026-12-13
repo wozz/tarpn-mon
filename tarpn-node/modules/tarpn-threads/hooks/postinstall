@@ -1,0 +1,39 @@
+#!/bin/bash
+# tarpn-threads/postinstall - install binary, state dir, config, and enable TCHAT / -5 in node.conf.
+set -euo pipefail
+
+user="$(resolve_tarpn_user)"
+group="$(id -gn "$user" 2>/dev/null || echo "$user")"
+mod="$(module_dir tarpn-threads)"
+state="${TARPN_STATE}/threads"
+
+run install -d -m 0755 "${mod}/bin"
+install_release_binary tarpn-threads "${mod}/bin/tarpn-threads"
+run install -d -m 0755 -o "$user" -g "$group" "$state"
+
+# Enable THREADS_ADVERTISE=true and ensure `tchat` is in NODE_COMMANDS so LinBPQ
+# exposes APPLICATION 12 on CMDPORT 63002 (and advertises <base>-5 in NODES).
+if [ -f "$TARPN_NODE_CONF" ]; then
+    cur_adv="$(conf_get "$TARPN_NODE_CONF" THREADS_ADVERTISE "")"
+    if [ -z "$cur_adv" ] || [ "$cur_adv" = "false" ]; then
+        conf_set "$TARPN_NODE_CONF" THREADS_ADVERTISE true
+        log_info "Set THREADS_ADVERTISE=true in ${TARPN_NODE_CONF}"
+    fi
+
+    cur_cmds="$(conf_get "$TARPN_NODE_CONF" NODE_COMMANDS "")"
+    case " $(printf '%s' "$cur_cmds" | tr ',' ' ') " in
+        *" tchat "*) ;;
+        *)
+            if [ -z "$cur_cmds" ]; then
+                conf_set "$TARPN_NODE_CONF" NODE_COMMANDS "tchat"
+            else
+                conf_set "$TARPN_NODE_CONF" NODE_COMMANDS "${cur_cmds},tchat"
+            fi
+            log_info "Added tchat to NODE_COMMANDS in ${TARPN_NODE_CONF}"
+            ;;
+    esac
+    log_warn "run 'sudo tarpnctl apply' to activate APPLICATION 12 (TCHAT / -5) in bpq32.cfg"
+fi
+
+# Generate /etc/tarpn/tarpn-threads.json if missing.
+. "${mod}/hooks/configure"

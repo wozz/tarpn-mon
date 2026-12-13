@@ -1,0 +1,21 @@
+#!/bin/bash
+# tarpn-threads/preremove - disable THREADS_ADVERTISE and remove tchat from NODE_COMMANDS.
+set -euo pipefail
+
+if [ -f "$TARPN_NODE_CONF" ]; then
+    cur_adv="$(conf_get "$TARPN_NODE_CONF" THREADS_ADVERTISE "false")"
+    if [ "$cur_adv" = "true" ]; then
+        conf_set "$TARPN_NODE_CONF" THREADS_ADVERTISE false
+        log_info "Set THREADS_ADVERTISE=false in ${TARPN_NODE_CONF}"
+    fi
+
+    cur_cmds="$(conf_get "$TARPN_NODE_CONF" NODE_COMMANDS "")"
+    new_cmds="$(printf '%s' "$cur_cmds" | tr ',' '\n' | grep -vx 'tchat' | paste -sd ',' - || true)"
+    if [ "$new_cmds" != "$cur_cmds" ]; then
+        conf_set "$TARPN_NODE_CONF" NODE_COMMANDS "$new_cmds"
+        log_info "Removed tchat from NODE_COMMANDS in ${TARPN_NODE_CONF}"
+    fi
+    log_warn "run 'sudo tarpnctl apply' to remove APPLICATION 12 (TCHAT / -5) from bpq32.cfg"
+fi
+
+log_dim "${TARPN_ETC}/tarpn-threads.json and ${TARPN_STATE}/threads were left in place"

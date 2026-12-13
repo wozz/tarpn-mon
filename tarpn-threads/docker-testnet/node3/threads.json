@@ -1,0 +1,37 @@
+{
+  "node_call": "TEST3-1",
+  "default_author": "TEST3",
+  "db_path": "/var/lib/tarpn-threads/threads.db",
+  "http_addr": ":8514",
+  "linbpq": {
+    "host": "127.0.0.1",
+    "telnet_port": 8010,
+    "monitor_port": 8011,
+    "listen_addr": "127.0.0.1:63002",
+    "user": "TEST3",
+    "password": "p",
+    "num_ports": 6
+  },
+  "peers": [],
+  "discovery": {
+    "mode": "auto",
+    "discover_ssid": 5,
+    "probe_direct_neighbors": true,
+    "topology_interval_sec": 15,
+    "negative_cache_sec": 3600,
+    "unhealthy_after_fails": 3
+  },
+  "sync": {
+    "linger_sec": 5,
+    "relay_coalesce_ms": 500,
+    "batch_pause_ms": 200,
+    "glare_delay_sec": 12,
+    "initial_backoff_sec": 8,
+    "max_backoff_sec": 30,
+    "read_timeout_sec": 60,
+    "live_window_sec": 1800,
+    "max_batch_msgs": 15,
+    "max_batch_bytes": 2048,
+    "sync_on_startup": true
+  }
+}

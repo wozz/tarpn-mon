@@ -1,0 +1,82 @@
+#!/bin/bash
+# tarpn-threads/configure - generate or refresh /etc/tarpn/tarpn-threads.json from node.conf.
+#
+# Run by `tarpnctl apply` and by postinstall. Only writes the file if it does not
+# exist yet; operator edits (such as switching to static routing mode or pinning
+# peers) are always preserved.
+set -euo pipefail
+
+_tt_conf="${TARPN_ETC}/tarpn-threads.json"
+_tt_state="${TARPN_STATE}/threads"
+
+_tt_node="$(conf_get "$TARPN_NODE_CONF" NODE_CALL "")"
+_tt_op="$(conf_get "$TARPN_NODE_CONF" OP_CALL "")"
+_tt_pass="$(conf_get "$TARPN_NODE_CONF" SYSOP_PASSWORD "p")"
+_tt_adv="$(conf_get "$TARPN_NODE_CONF" THREADS_ADVERTISE "true")"
+_tt_call="$(conf_get "$TARPN_NODE_CONF" THREADS_CALL "")"
+
+if [ -z "$_tt_node" ]; then
+    log_warn "NODE_CALL unset in ${TARPN_NODE_CONF}; skipping tarpn-threads config generation"
+    return 0 2>/dev/null || exit 0
+fi
+
+_tt_node="$(call_upper "$_tt_node")"
+[ -z "$_tt_op" ] && _tt_op="$(call_base "$_tt_node")"
+_tt_op="$(call_upper "$_tt_op")"
+
+if [ -z "$_tt_call" ]; then
+    _tt_call="$(call_base "$_tt_node")-5"
+fi
+_tt_call="$(call_upper "$_tt_call")"
+
+if [ -f "$_tt_conf" ]; then
+    log_dim "${_tt_conf} already exists; keeping operator configuration"
+    return 0 2>/dev/null || exit 0
+fi
+
+if [ "$TARPN_DRY_RUN" = true ]; then
+    log_dim "would write ${_tt_conf}"
+    return 0 2>/dev/null || exit 0
+fi
+
+_tt_adv_json=""
+case "$_tt_adv" in
+    true|yes|on|1)
+        _tt_adv_json="$(printf '    "advertise_dial_call": "%s",\n    "advertise_direct": true,' "$_tt_call")"
+        log_info "Threads node: ${_tt_node} (advertising routable SSID ${_tt_call})"
+        ;;
+    *)
+        log_info "Threads node: ${_tt_node} (TCHAT only; THREADS_ADVERTISE=false)"
+        ;;
+esac
+
+cat > "$_tt_conf" <<EOF
+{
+  "node_call": "${_tt_node}",
+  "default_author": "${_tt_op}",
+  "db_path": "${_tt_state}/threads.db",
+  "http_addr": ":8514",
+  "linbpq": {
+    "host": "127.0.0.1",
+    "telnet_port": 8010,
+    "monitor_port": 8011,
+    "listen_addr": "127.0.0.1:63002",
+    "user": "${_tt_op}",
+    "password": "${_tt_pass}",
+    "num_ports": 12
+  },
+  "peers": [],
+  "discovery": {
+    "mode": "auto",
+${_tt_adv_json}
+    "discover_ssid": 5,
+    "probe_direct_neighbors": true,
+    "topology_interval_sec": 60,
+    "negative_cache_sec": 86400
+  }
+}
+EOF
+chmod 0640 "$_tt_conf"
+_tt_user="$(resolve_tarpn_user)"
+_tt_group="$(id -gn "$_tt_user" 2>/dev/null || echo "$_tt_user")"
+chown "root:${_tt_group}" "$_tt_conf" 2>/dev/null || true

@@ -1,0 +1,19 @@
+{
+  "db_path": "/var/lib/tarpn-threads/threads.db",
+  "http_addr": ":8514",
+  "linbpq": {
+    "host": "127.0.0.1",
+    "telnet_port": 8010,
+    "monitor_port": 8011,
+    "listen_unix": "/run/tarpn-threads/tchat.sock",
+    "num_ports": 12
+  },
+  "peers": [],
+  "discovery": {
+    "mode": "auto",
+    "discover_ssid": 5,
+    "probe_direct_neighbors": true,
+    "topology_interval_sec": 60,
+    "negative_cache_sec": 86400
+  }
+}

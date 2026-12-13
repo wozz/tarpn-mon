@@ -50,6 +50,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 TARPN_MON_DIR="$PROJECT_ROOT"
 TARPN_CHAT_DIR="$PROJECT_ROOT/tarpn-chat"
+TARPN_THREADS_DIR="$PROJECT_ROOT/tarpn-threads"
 TARPN_TERMINAL_DIR="$PROJECT_ROOT/tarpn-terminal"
 SENDROUTESVIACQ_DIR="$PROJECT_ROOT/sendroutesviacq"
 
@@ -88,6 +89,7 @@ Options:
   --dry-run         Build only, don't upload to S3
   --skip-mon        Skip building tarpn-mon
   --skip-chat       Skip building tarpn-chat
+  --skip-threads    Skip building tarpn-threads
   --help            Show this help
 
 Environment variables:
@@ -115,6 +117,7 @@ EOF
 
 BUILD_MON=true
 BUILD_CHAT=true
+BUILD_THREADS=true
 UPDATE_LATEST=true
 
 while [[ $# -gt 0 ]]; do
@@ -145,6 +148,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-chat)
             BUILD_CHAT=false
+            shift
+            ;;
+        --skip-threads)
+            BUILD_THREADS=false
             shift
             ;;
         --help|-h)
@@ -214,7 +221,7 @@ echo ""
 log_step "Running pre-flight checks..."
 
 # Check Go
-if [ "$BUILD_MON" = true ]; then
+if [ "$BUILD_MON" = true ] || [ "$BUILD_THREADS" = true ]; then
     if ! command -v go &>/dev/null; then
         log_error "Go is not installed. Please install Go first."
         exit 1
@@ -389,6 +396,43 @@ build_npa() {
 }
 
 # =============================================================================
+# Build tarpn-threads (Go, separate module)
+# =============================================================================
+
+build_tarpn_threads() {
+    log_step "Building tarpn-threads for $TARGET_ARCH..."
+
+    if [ ! -d "$TARPN_THREADS_DIR" ]; then
+        log_error "tarpn-threads directory not found: $TARPN_THREADS_DIR"
+        exit 1
+    fi
+
+    cd "$TARPN_THREADS_DIR"
+
+    log_info "Running tarpn-threads tests..."
+    go test ./...
+
+    local output_name="tarpn-threads.linux-${TARGET_ARCH}"
+    local output_path="$BUILD_DIR/$output_name"
+
+    if [ "$TARGET_ARCH" = "arm32" ]; then
+        CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 \
+            go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o "$output_path" ./cmd/tarpn-threads
+    else
+        CGO_ENABLED=0 GOOS=linux GOARCH="$GO_ARCH" \
+            go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o "$output_path" ./cmd/tarpn-threads
+    fi
+
+    if [ -f "$output_path" ]; then
+        chmod 0755 "$output_path"
+        log_info "Built: $output_path ($(du -h "$output_path" | cut -f1))"
+    else
+        log_error "Build failed - binary not created"
+        exit 1
+    fi
+}
+
+# =============================================================================
 # Package deploy scripts
 # =============================================================================
 
@@ -410,6 +454,13 @@ package_scripts() {
 
     # Copy README
     cp "$SCRIPT_DIR/README.md" "$scripts_dir/" 2>/dev/null || true
+
+    # Copy tarpn-threads standalone installer scripts
+    if [ "$BUILD_THREADS" = true ] && [ -d "$TARPN_THREADS_DIR/deploy" ]; then
+        cp "$TARPN_THREADS_DIR/deploy/install.sh" "$scripts_dir/install-threads.sh"
+        cp "$TARPN_THREADS_DIR/deploy/uninstall.sh" "$scripts_dir/uninstall-threads.sh"
+        chmod 0755 "$scripts_dir/install-threads.sh" "$scripts_dir/uninstall-threads.sh"
+    fi
 
     log_info "Packaged scripts to: $scripts_dir/"
 }
@@ -442,14 +493,17 @@ create_manifest() {
         "send_routes_via_cq": "send-routes-via-cq.linux-${TARGET_ARCH}",
         "linktest": "linktest.linux-${TARGET_ARCH}",
         "tarpn_npa": "tarpn-npa.linux-${TARGET_ARCH}",
-        "install_script": "scripts/install.sh"
+        "tarpn_threads": "tarpn-threads.linux-${TARGET_ARCH}",
+        "install_script": "scripts/install.sh",
+        "install_threads_script": "scripts/install-threads.sh"
     },
     "checksums": {
         "tarpn_mon": "$(file_checksum "$BUILD_DIR/tarpn-mon.linux-${TARGET_ARCH}")",
         "tarpn_chat": "$(file_checksum "$BUILD_DIR/tarpn-chat-${TARGET_ARCH}")",
         "send_routes_via_cq": "$(file_checksum "$BUILD_DIR/send-routes-via-cq.linux-${TARGET_ARCH}")",
         "linktest": "$(file_checksum "$BUILD_DIR/linktest.linux-${TARGET_ARCH}")",
-        "tarpn_npa": "$(file_checksum "$BUILD_DIR/tarpn-npa.linux-${TARGET_ARCH}")"
+        "tarpn_npa": "$(file_checksum "$BUILD_DIR/tarpn-npa.linux-${TARGET_ARCH}")",
+        "tarpn_threads": "$(file_checksum "$BUILD_DIR/tarpn-threads.linux-${TARGET_ARCH}")"
     }
 }
 EOF
@@ -481,12 +535,12 @@ upload_to_s3() {
     local s3_path="s3://$S3_BUCKET/$VERSION"
 
     # Upload binaries
-    if [ -f "$BUILD_DIR/tarpn-mon.linux-${TARGET_ARCH}" ]; then
+    if [ "$BUILD_MON" = true ] && [ -f "$BUILD_DIR/tarpn-mon.linux-${TARGET_ARCH}" ]; then
         log_info "Uploading tarpn-mon..."
         aws s3 cp "$BUILD_DIR/tarpn-mon.linux-${TARGET_ARCH}" "$s3_path/tarpn-mon.linux-${TARGET_ARCH}"
     fi
 
-    if [ -f "$BUILD_DIR/tarpn-chat-${TARGET_ARCH}" ]; then
+    if [ "$BUILD_CHAT" = true ] && [ -f "$BUILD_DIR/tarpn-chat-${TARGET_ARCH}" ]; then
         log_info "Uploading tarpn-chat..."
         # Canonical name, matching every other component: <name>.linux-<arch>.
         aws s3 cp "$BUILD_DIR/tarpn-chat-${TARGET_ARCH}" "$s3_path/tarpn-chat.linux-${TARGET_ARCH}"
@@ -495,27 +549,38 @@ upload_to_s3() {
         aws s3 cp "$BUILD_DIR/tarpn-chat-${TARGET_ARCH}" "$s3_path/tarpn-chat-${TARGET_ARCH}"
     fi
 
-    if [ -f "$BUILD_DIR/send-routes-via-cq.linux-${TARGET_ARCH}" ]; then
+    if [ "$BUILD_MON" = true ] && [ -f "$BUILD_DIR/send-routes-via-cq.linux-${TARGET_ARCH}" ]; then
         log_info "Uploading send-routes-via-cq..."
         aws s3 cp "$BUILD_DIR/send-routes-via-cq.linux-${TARGET_ARCH}" "$s3_path/send-routes-via-cq.linux-${TARGET_ARCH}"
     fi
 
-    if [ -f "$BUILD_DIR/tarpn-npa.linux-${TARGET_ARCH}" ]; then
+    if [ "$BUILD_MON" = true ] && [ -f "$BUILD_DIR/tarpn-npa.linux-${TARGET_ARCH}" ]; then
         log_info "Uploading tarpn-npa..."
         aws s3 cp "$BUILD_DIR/tarpn-npa.linux-${TARGET_ARCH}" "$s3_path/tarpn-npa.linux-${TARGET_ARCH}"
     fi
 
-    if [ -f "$BUILD_DIR/linktest.linux-${TARGET_ARCH}" ]; then
+    if [ "$BUILD_MON" = true ] && [ -f "$BUILD_DIR/linktest.linux-${TARGET_ARCH}" ]; then
         log_info "Uploading linktest..."
         aws s3 cp "$BUILD_DIR/linktest.linux-${TARGET_ARCH}" "$s3_path/linktest.linux-${TARGET_ARCH}"
     fi
 
-    # Upload scripts
-    log_info "Uploading scripts..."
-    aws s3 cp "$BUILD_DIR/scripts/" "$s3_path/scripts/" --recursive
+    if [ "$BUILD_THREADS" = true ] && [ -f "$BUILD_DIR/tarpn-threads.linux-${TARGET_ARCH}" ]; then
+        log_info "Uploading tarpn-threads..."
+        aws s3 cp "$BUILD_DIR/tarpn-threads.linux-${TARGET_ARCH}" "$s3_path/tarpn-threads.linux-${TARGET_ARCH}"
+    fi
 
-    # Upload manifest
-    if [ -f "$BUILD_DIR/manifest.json" ]; then
+    # Upload scripts
+    if [ "$BUILD_MON" = true ]; then
+        log_info "Uploading scripts..."
+        aws s3 cp "$BUILD_DIR/scripts/" "$s3_path/scripts/" --recursive
+    elif [ "$BUILD_THREADS" = true ]; then
+        log_info "Uploading tarpn-threads install scripts..."
+        aws s3 cp "$BUILD_DIR/scripts/install-threads.sh" "$s3_path/scripts/install-threads.sh"
+        aws s3 cp "$BUILD_DIR/scripts/uninstall-threads.sh" "$s3_path/scripts/uninstall-threads.sh"
+    fi
+
+    # Upload manifest (only on full builds that include tarpn-mon so partial builds never clobber latest/manifest.json)
+    if [ "$BUILD_MON" = true ] && [ -f "$BUILD_DIR/manifest.json" ]; then
         log_info "Uploading manifest..."
         aws s3 cp "$BUILD_DIR/manifest.json" "$s3_path/manifest.json" \
             --content-type "application/json"
@@ -575,11 +640,17 @@ main() {
         build_tarpn_chat
     fi
 
+    if [ "$BUILD_THREADS" = true ]; then
+        build_tarpn_threads
+    fi
+
     # Package scripts
     package_scripts
 
-    # Create manifest
-    create_manifest
+    # Create manifest (skip on partial builds when tarpn-mon is skipped)
+    if [ "$BUILD_MON" = true ]; then
+        create_manifest
+    fi
 
     # Upload
     upload_to_s3

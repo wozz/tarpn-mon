@@ -1,0 +1,9 @@
+FROM debian:bookworm-slim
+
+ARG TARGETARCH
+
+COPY dist/rfsim-linux-${TARGETARCH} /usr/local/bin/rfsim
+RUN chmod +x /usr/local/bin/rfsim
+
+EXPOSE 9000
+CMD ["/usr/local/bin/rfsim", "--config", "/etc/rfsim/config.json"]

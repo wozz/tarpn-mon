@@ -1,0 +1,123 @@
+# 7-node TARPN Threads RF-Simulated Testnet
+#
+# Topology:
+#   node1 (300b) -- node2 --(1200b)-- node3 --(9600b)-- node5 --(1200b)-- node6 [legacy] --(1200b)-- node7
+#                     |                                   |
+#                     +-----(300b)--- node4 --(1200b)-----+
+#
+# All AXUDP links traverse `rfsim` (172.22.0.100) for baud pacing, half-duplex TXDELAY,
+# on-demand cut/heal partitions, and exact on-air byte accounting.
+
+services:
+  rfsim:
+    build:
+      context: ..
+      dockerfile: docker-testnet/Dockerfile.rfsim
+    container_name: threads-rfsim
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.100
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./rfsim-config.json:/etc/rfsim/config.json:ro
+
+  node1:
+    image: tarpn-threads-linbpq:test
+    build:
+      context: ..
+      dockerfile: docker-testnet/Dockerfile.linbpq
+    container_name: threads-node1
+    depends_on: [rfsim]
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.11
+    ports:
+      - "8511:8514"
+      - "8111:8010"
+    volumes:
+      - ./node1:/opt/linbpq/config:ro
+
+  node2:
+    image: tarpn-threads-linbpq:test
+    container_name: threads-node2
+    depends_on: [rfsim]
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.12
+    ports:
+      - "8512:8514"
+      - "8112:8010"
+    volumes:
+      - ./node2:/opt/linbpq/config:ro
+
+  node3:
+    image: tarpn-threads-linbpq:test
+    container_name: threads-node3
+    depends_on: [rfsim]
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.13
+    ports:
+      - "8513:8514"
+      - "8113:8010"
+    volumes:
+      - ./node3:/opt/linbpq/config:ro
+
+  node4:
+    image: tarpn-threads-linbpq:test
+    container_name: threads-node4
+    depends_on: [rfsim]
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.14
+    ports:
+      - "8514:8514"
+      - "8114:8010"
+    volumes:
+      - ./node4:/opt/linbpq/config:ro
+
+  node5:
+    image: tarpn-threads-linbpq:test
+    container_name: threads-node5
+    depends_on: [rfsim]
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.15
+    ports:
+      - "8515:8514"
+      - "8115:8010"
+    volumes:
+      - ./node5:/opt/linbpq/config:ro
+
+  node6:
+    image: tarpn-threads-linbpq:test
+    container_name: threads-node6
+    depends_on: [rfsim]
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.16
+    ports:
+      - "8116:8010"
+    volumes:
+      - ./node6:/opt/linbpq/config:ro
+
+  node7:
+    image: tarpn-threads-linbpq:test
+    container_name: threads-node7
+    depends_on: [rfsim]
+    networks:
+      threads-net:
+        ipv4_address: 172.22.0.17
+    ports:
+      - "8517:8514"
+      - "8117:8010"
+    volumes:
+      - ./node7:/opt/linbpq/config:ro
+
+networks:
+  threads-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.22.0.0/24

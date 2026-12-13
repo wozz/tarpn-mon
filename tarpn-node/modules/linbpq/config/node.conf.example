@@ -82,6 +82,16 @@ CHAT_PROVIDER=linbpq
 # CHAT_PROVIDER=tarpn-chat. Requires LinBPQ 6.0.25 or newer.
 NETROM_PORT=63119
 
+# Store-and-forward threaded chat (tarpn-threads module, served on CMDPORT 63002).
+# When THREADS_ADVERTISE=true, APPLICATION 12 (TCHAT) is also published as a
+# routable NetROM SSID (default <base>-5, alias TH<base>) so every node in the
+# network — including stock TARPN nodes — can auto-discover this node.
+# Set to false on very large networks near MAXNODES=100 to save a NODES slot.
+THREADS_ADVERTISE=false
+THREADS_CALL=
+THREADS_ALIAS=
+THREADS_QUALITY=95
+
 # ---------------------------------------------------------------------------
 # Link behaviour
 # ---------------------------------------------------------------------------

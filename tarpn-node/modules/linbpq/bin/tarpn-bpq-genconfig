@@ -263,6 +263,35 @@ for cmd in $(printf '%s' "$NODE_COMMANDS" | tr ',' ' '); do
     esac
 done
 
+# Optional routable NetROM SSID for tarpn-threads on APPLICATION 12 (HOST 2 / port 63002).
+# When THREADS_ADVERTISE=true, APPLICATION 12 is published in NODES (e.g. WA2M-5 / THWA2M)
+# so even stock TARPN nodes can discover this node automatically with zero manual peer config.
+case "$(nc THREADS_ADVERTISE false)" in
+    true|yes|on|1)
+        THREADS_CALL="$(nc THREADS_CALL "")"
+        if [ -z "$THREADS_CALL" ]; then
+            THREADS_CALL="$(call_base "$NODE_CALL")-5"
+        fi
+        if ! is_valid_call "$THREADS_CALL"; then
+            err "THREADS_CALL '${THREADS_CALL}' is not a valid callsign"
+        fi
+        THREADS_ALIAS="$(nc THREADS_ALIAS "")"
+        if [ -z "$THREADS_ALIAS" ]; then
+            THREADS_ALIAS="TH$(call_base "$THREADS_CALL" | cut -c1-4)"
+        fi
+        THREADS_ALIAS="$(call_upper "$THREADS_ALIAS")"
+        if [ "${#THREADS_ALIAS}" -gt 6 ]; then
+            err "THREADS_ALIAS '${THREADS_ALIAS}' is longer than the 6 character NetROM alias limit"
+        fi
+        THREADS_QUALITY="$(nc THREADS_QUALITY 95)"
+        tok cmd-tchat ""
+        tok tchat-netrom ",$(call_upper "$THREADS_CALL"),${THREADS_ALIAS},${THREADS_QUALITY}"
+        ;;
+    *)
+        tok tchat-netrom ""
+        ;;
+esac
+
 # The stock template also wires up TARPN Home (APPLICATION 4/5/6 plus TNCPORTs
 # bound to /home/pi/minicom/com*) and the node helper commands TRR, LINUX,
 # TCHAT, TINFO and LINKTEST, which are served over CMDPORT by the legacy inetd
