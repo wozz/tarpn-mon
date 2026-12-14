@@ -11,7 +11,6 @@ _tt_state="${TARPN_STATE}/threads"
 
 _tt_node="$(conf_get "$TARPN_NODE_CONF" NODE_CALL "")"
 _tt_op="$(conf_get "$TARPN_NODE_CONF" OP_CALL "")"
-_tt_pass="$(conf_get "$TARPN_NODE_CONF" SYSOP_PASSWORD "p")"
 _tt_adv="$(conf_get "$TARPN_NODE_CONF" THREADS_ADVERTISE "true")"
 _tt_call="$(conf_get "$TARPN_NODE_CONF" THREADS_CALL "")"
 
@@ -23,6 +22,7 @@ fi
 _tt_node="$(call_upper "$_tt_node")"
 [ -z "$_tt_op" ] && _tt_op="$(call_base "$_tt_node")"
 _tt_op="$(call_upper "$_tt_op")"
+_tt_telnet_user="$(call_lower "$_tt_op")"
 
 if [ -z "$_tt_call" ]; then
     _tt_call="$(call_base "$_tt_node")-5"
@@ -61,8 +61,8 @@ cat > "$_tt_conf" <<EOF
     "telnet_port": 8010,
     "monitor_port": 8011,
     "listen_addr": "127.0.0.1:63002",
-    "user": "${_tt_op}",
-    "password": "${_tt_pass}",
+    "user": "${_tt_telnet_user}",
+    "password": "p",
     "num_ports": 12
   },
   "peers": [],

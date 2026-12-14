@@ -70,23 +70,25 @@ func Load(path string) (Config, error) {
 
 func (c *Config) ApplyDefaults() {
 	// Drop-in fallback: read /etc/tarpn/node.conf (tarpn-node) or /home/pi/node.ini (stock TARPN).
+	// Both stock TARPN and tarpn-node configure LinBPQ Telnet as:
+	//   USER=<lowercase-op-call>,p,<lowercase-op-call>,,SYSOP
 	if c.NodeCall == "" || c.LinBPQ.User == "" {
-		if nc, op, pw, ok := readTarpnNodeConf("/etc/tarpn/node.conf"); ok {
+		if nc, op, ok := readTarpnNodeConf("/etc/tarpn/node.conf"); ok {
 			if c.NodeCall == "" {
 				c.NodeCall = nc
 			}
 			if c.LinBPQ.User == "" {
-				c.LinBPQ.User = op
+				c.LinBPQ.User = strings.ToLower(op)
 			}
-			if c.LinBPQ.Password == "" && pw != "" {
-				c.LinBPQ.Password = pw
+			if c.LinBPQ.Password == "" {
+				c.LinBPQ.Password = "p"
 			}
 		} else if nc, op, ok := readStockNodeIni("/home/pi/node.ini"); ok {
 			if c.NodeCall == "" {
 				c.NodeCall = nc
 			}
 			if c.LinBPQ.User == "" {
-				c.LinBPQ.User = op
+				c.LinBPQ.User = strings.ToLower(op)
 			}
 			if c.LinBPQ.Password == "" {
 				c.LinBPQ.Password = "p"
@@ -113,7 +115,7 @@ func (c *Config) ApplyDefaults() {
 		c.LinBPQ.ListenAddr = "127.0.0.1:63002"
 	}
 	if c.LinBPQ.User == "" {
-		c.LinBPQ.User = model.BaseCall(c.NodeCall)
+		c.LinBPQ.User = strings.ToLower(model.BaseCall(c.NodeCall))
 	}
 	if c.LinBPQ.Password == "" {
 		c.LinBPQ.Password = "p"
@@ -196,10 +198,10 @@ func (c Config) SyncerOptions() syncer.Options {
 	return opts
 }
 
-func readTarpnNodeConf(path string) (nodeCall, opCall, sysopPass string, ok bool) {
+func readTarpnNodeConf(path string) (nodeCall, opCall string, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", "", "", false
+		return "", "", false
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -217,12 +219,10 @@ func readTarpnNodeConf(path string) (nodeCall, opCall, sysopPass string, ok bool
 		case "NODE_CALL":
 			nodeCall = model.NormalizeCall(v)
 		case "OP_CALL":
-			opCall = model.NormalizeCall(v)
-		case "SYSOP_PASSWORD":
-			sysopPass = v
+			opCall = strings.ToLower(strings.TrimSpace(v))
 		}
 	}
-	return nodeCall, opCall, sysopPass, nodeCall != ""
+	return nodeCall, opCall, nodeCall != ""
 }
 
 func readStockNodeIni(path string) (nodeCall, opCall string, ok bool) {
@@ -237,7 +237,7 @@ func readStockNodeIni(path string) (nodeCall, opCall string, ok bool) {
 		if strings.HasPrefix(line, "nodecall:") {
 			nodeCall = model.NormalizeCall(strings.TrimPrefix(line, "nodecall:"))
 		} else if strings.HasPrefix(line, "local-op-callsign:") {
-			opCall = model.NormalizeCall(strings.TrimPrefix(line, "local-op-callsign:"))
+			opCall = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "local-op-callsign:")))
 		}
 	}
 	return nodeCall, opCall, nodeCall != ""

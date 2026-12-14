@@ -148,3 +148,57 @@ func TestListenUnixBridgeSocket(t *testing.T) {
 		t.Fatalf("timed out waiting for inbound unix bridge session")
 	}
 }
+
+func TestLinBPQTelnetCaseAndPasswordFallback(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	// Simulate real stock TARPN / tarpn-node LinBPQ: lowercase USER=wa2m,p
+	// Re-prompts "wa2m:" without newline on wrong case or wrong password!
+	go func() {
+		r := bufio.NewReader(c2)
+		for {
+			_, _ = c2.Write([]byte("wa2m:"))
+			u, err := r.ReadString('\r')
+			if err != nil {
+				return
+			}
+			_, _ = c2.Write([]byte("type p<ENTER>:"))
+			p, err := r.ReadString('\r')
+			if err != nil {
+				return
+			}
+			if strings.TrimSpace(u) == "wa2m" && strings.TrimSpace(p) == "p" {
+				_, _ = c2.Write([]byte("Connected to MIKE's Telnet Server\r\n"))
+				break
+			}
+		}
+		// Serve R R and N commands after login succeeds.
+		cmd1, _ := r.ReadString('\r')
+		if strings.TrimSpace(cmd1) == "R R" {
+			_, _ = c2.Write([]byte("MIKE:WA2M-2} Routes\r\n> 1 NF4L-2 200 3!! 10 0 0% 0 0 00:00 0 200\r\n"))
+		}
+		cmd2, _ := r.ReadString('\r')
+		if strings.TrimSpace(cmd2) == "N" {
+			_, _ = c2.Write([]byte("MIKE:WA2M-2} Nodes\r\nNF4L:NF4L-2\r\n"))
+		}
+		cmd3, _ := r.ReadString('\r')
+		if strings.HasPrefix(strings.TrimSpace(cmd3), "N ") {
+			_, _ = c2.Write([]byte("MIKE:WA2M-2} Routes to: NF4L:NF4L-2\r\n> 200 6 1 NF4L-2\r\n"))
+		}
+	}()
+
+	// Deliberately pass misconfigured uppercase User + wrong Password (matching old tarpn-threads.json).
+	tr := NewLinBPQTransport(LinBPQConfig{User: "WA2M", Password: "wrong_sysop_password", NumPorts: 12}, nil)
+	topo, err := tr.queryTopologyOverConn(context.Background(), c1)
+	if err != nil {
+		t.Fatalf("expected fallback login to succeed, got err: %v", err)
+	}
+	if len(topo.Routes) != 1 || topo.Routes[0].Call != "NF4L-2" {
+		t.Fatalf("expected NF4L-2 route after fallback login, got %+v", topo.Routes)
+	}
+	if len(topo.Nodes) != 1 || topo.Nodes[0].Via != "NF4L-2" {
+		t.Fatalf("expected NF4L-2 node detail after fallback login, got %+v", topo.Nodes)
+	}
+}

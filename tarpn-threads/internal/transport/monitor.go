@@ -38,7 +38,7 @@ func (t *LinBPQTransport) StartMonitor(ctx context.Context, onHeard func(call st
 			if ctx.Err() != nil {
 				return
 			}
-			t.log.Debug("linbpq monitor disconnected, retrying", "err", err, "backoff", backoff)
+			t.log.Warn("linbpq monitor disconnected, retrying", "err", err, "backoff", backoff)
 			select {
 			case <-ctx.Done():
 				return
@@ -54,10 +54,55 @@ func (t *LinBPQTransport) StartMonitor(ctx context.Context, onHeard func(call st
 
 func (t *LinBPQTransport) runMonitorOnce(ctx context.Context, onHeard func(call string, port int)) error {
 	addr := fmt.Sprintf("%s:%d", t.cfg.Host, t.cfg.MonitorPort)
-	d := net.Dialer{Timeout: 10 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return err
+	creds := t.telnetCredCandidates()
+
+	var conn net.Conn
+	var r *bufio.Reader
+	var lastErr error
+	for i, c := range creds {
+		d := net.Dialer{Timeout: 10 * time.Second}
+		cConn, err := d.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return err
+		}
+		cr := bufio.NewReader(cConn)
+		// FBB monitor auth: user\rpassword\rBPQTermTCP\r
+		auth := fmt.Sprintf("%s\r%s\rBPQTermTCP\r", c.user, c.pass)
+		if _, err := cConn.Write([]byte(auth)); err != nil {
+			_ = cConn.Close()
+			return err
+		}
+
+		_ = cConn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		authed := false
+		for j := 0; j < 16; j++ {
+			line, rerr := readCRorLFLine(cr, 4096)
+			if rerr != nil {
+				lastErr = fmt.Errorf("monitor auth (%s): %w", c.user, rerr)
+				break
+			}
+			if strings.Contains(string(line), "Connected to TelnetServer") {
+				authed = true
+				break
+			}
+		}
+		_ = cConn.SetReadDeadline(time.Time{})
+		if authed {
+			conn = cConn
+			r = cr
+			t.rememberTelnetCred(c)
+			if i > 0 {
+				t.log.Info("linbpq FBB monitor auth succeeded via fallback credentials", "user", c.user)
+			}
+			break
+		}
+		_ = cConn.Close()
+		if lastErr == nil {
+			lastErr = fmt.Errorf("monitor auth (%s) did not receive Connected to TelnetServer", c.user)
+		}
+	}
+	if conn == nil {
+		return lastErr
 	}
 	defer conn.Close()
 
@@ -65,30 +110,6 @@ func (t *LinBPQTransport) runMonitorOnce(ctx context.Context, onHeard func(call 
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
-
-	r := bufio.NewReader(conn)
-	// FBB monitor auth: user\rpassword\rBPQTermTCP\r
-	auth := fmt.Sprintf("%s\r%s\rBPQTermTCP\r", t.cfg.User, t.cfg.Password)
-	if _, err := conn.Write([]byte(auth)); err != nil {
-		return err
-	}
-
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	authed := false
-	for i := 0; i < 16; i++ {
-		line, err := readCRorLFLine(r, 4096)
-		if err != nil {
-			return fmt.Errorf("monitor auth read: %w", err)
-		}
-		if strings.Contains(string(line), "Connected to TelnetServer") {
-			authed = true
-			break
-		}
-	}
-	_ = conn.SetReadDeadline(time.Time{})
-	if !authed {
-		return fmt.Errorf("monitor auth did not receive Connected to TelnetServer")
-	}
 
 	// Enable monitor across ports (4 literal backslashes, same command tarpn-mon uses).
 	var mask int64

@@ -53,6 +53,56 @@ func (c LinBPQConfig) withDefaults() LinBPQConfig {
 type LinBPQTransport struct {
 	cfg LinBPQConfig
 	log *slog.Logger
+
+	authMu   sync.Mutex
+	authUser string
+	authPass string
+}
+
+type telnetCred struct {
+	user string
+	pass string
+}
+
+func (t *LinBPQTransport) telnetCredCandidates() []telnetCred {
+	t.authMu.Lock()
+	cachedU, cachedP := t.authUser, t.authPass
+	t.authMu.Unlock()
+
+	raw := []telnetCred{}
+	if cachedU != "" {
+		raw = append(raw, telnetCred{user: cachedU, pass: cachedP})
+	}
+	u := strings.TrimSpace(t.cfg.User)
+	p := t.cfg.Password
+	if u != "" {
+		raw = append(raw,
+			telnetCred{user: u, pass: p},
+			telnetCred{user: strings.ToLower(u), pass: p},
+			telnetCred{user: strings.ToLower(u), pass: "p"},
+			telnetCred{user: strings.ToUpper(u), pass: p},
+			telnetCred{user: strings.ToUpper(u), pass: "p"},
+		)
+	}
+	raw = append(raw, telnetCred{user: "a1prs", pass: "p"})
+
+	var out []telnetCred
+	seen := make(map[telnetCred]bool, len(raw))
+	for _, c := range raw {
+		if c.user == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	return out
+}
+
+func (t *LinBPQTransport) rememberTelnetCred(c telnetCred) {
+	t.authMu.Lock()
+	t.authUser = c.user
+	t.authPass = c.pass
+	t.authMu.Unlock()
 }
 
 func NewLinBPQTransport(cfg LinBPQConfig, log *slog.Logger) *LinBPQTransport {
@@ -104,27 +154,7 @@ func (t *LinBPQTransport) dialOverTelnetConn(ctx context.Context, conn net.Conn,
 	}()
 
 	r := bufio.NewReader(conn)
-	if err := negotiateTelnet(dialCtx, conn, r); err != nil {
-		return nil, fmt.Errorf("telnet negotiate: %w", err)
-	}
-
-	// Authenticate with LinBPQ Telnet server.
-	if err := waitPromptOrShortDelay(dialCtx, conn, r, 3*time.Second); err != nil {
-		return nil, fmt.Errorf("wait login prompt: %w", err)
-	}
-	if _, err := conn.Write([]byte(t.cfg.User + "\r")); err != nil {
-		return nil, fmt.Errorf("send user: %w", err)
-	}
-	if err := waitPromptOrShortDelay(dialCtx, conn, r, 3*time.Second); err != nil {
-		return nil, fmt.Errorf("wait password prompt: %w", err)
-	}
-	if _, err := conn.Write([]byte(t.cfg.Password + "\r")); err != nil {
-		return nil, fmt.Errorf("send password: %w", err)
-	}
-
-	// Wait explicitly for LinBPQ's local Telnet login confirmation before issuing C,
-	// so it can never be mistaken for an RF "Connected to <peer>" line.
-	if err := waitForTelnetLogin(dialCtx, conn, r); err != nil {
+	if err := t.authenticateTelnet(dialCtx, conn, r); err != nil {
 		return nil, fmt.Errorf("linbpq telnet login: %w", err)
 	}
 	drainUntilQuiet(conn, r, 150*time.Millisecond, 500*time.Millisecond)
@@ -362,28 +392,100 @@ func drainUntilQuiet(conn net.Conn, r *bufio.Reader, quiet time.Duration, maxTot
 	_ = conn.SetReadDeadline(time.Time{})
 }
 
-func waitForTelnetLogin(ctx context.Context, conn net.Conn, r *bufio.Reader) error {
-	deadline := time.Now().Add(5 * time.Second)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+// authenticateTelnet logs into LinBPQ's Telnet server (:8010), automatically falling back
+// to lowercase username / standard TARPN password "p" when LinBPQ rejects case-mismatched credentials.
+func (t *LinBPQTransport) authenticateTelnet(ctx context.Context, conn net.Conn, r *bufio.Reader) error {
+	if err := negotiateTelnet(ctx, conn, r); err != nil {
+		return fmt.Errorf("telnet negotiate: %w", err)
+	}
+	if err := waitPromptOrShortDelay(ctx, conn, r, 3*time.Second); err != nil {
+		return fmt.Errorf("wait login prompt: %w", err)
+	}
+
+	creds := t.telnetCredCandidates()
+	var lastErr error
+	for i, c := range creds {
+		if _, err := conn.Write([]byte(c.user + "\r")); err != nil {
+			return fmt.Errorf("send user: %w", err)
+		}
+		if err := waitPromptOrShortDelay(ctx, conn, r, 3*time.Second); err != nil {
+			return fmt.Errorf("wait password prompt: %w", err)
+		}
+		if _, err := conn.Write([]byte(c.pass + "\r")); err != nil {
+			return fmt.Errorf("send password: %w", err)
+		}
+		ok, reprompted, err := checkTelnetLoginResult(ctx, conn, r)
+		if ok {
+			t.rememberTelnetCred(c)
+			if i > 0 {
+				t.log.Info("linbpq telnet login succeeded via fallback credentials", "user", c.user)
+			}
+			return nil
+		}
+		lastErr = err
+		if !reprompted {
+			return err
+		}
+		// LinBPQ re-prompted for username (case mismatch or wrong password); try next candidate.
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("all telnet login credentials rejected")
+}
+
+// checkTelnetLoginResult reads LinBPQ's response after sending password.
+// Returns (true, false, nil) on login success ("Connected to" / "Welcome"),
+// (false, true, err) if LinBPQ immediately re-prompted for login (ending with ':'),
+// or (false, false, err) on fatal disconnect/timeout.
+func checkTelnetLoginResult(ctx context.Context, conn net.Conn, r *bufio.Reader) (ok bool, reprompted bool, err error) {
+	deadline := time.Now().Add(4 * time.Second)
+	if dl, has := ctx.Deadline(); has && dl.Before(deadline) {
 		deadline = dl
 	}
 	_ = conn.SetReadDeadline(deadline)
 	defer conn.SetReadDeadline(time.Time{})
 
+	var cur []byte
 	for {
-		line, err := readCRorLFLine(r, 4096)
-		if err != nil {
-			return err
+		b, rerr := r.ReadByte()
+		if rerr != nil {
+			text := strings.TrimSpace(string(cur))
+			if strings.HasSuffix(text, ":") {
+				return false, true, fmt.Errorf("rejected (re-prompted %q)", text)
+			}
+			return false, false, rerr
 		}
-		lower := strings.ToLower(strings.TrimSpace(string(stripTelnetIAC(line))))
-		if lower == "" {
+		if b == 0xFF {
+			cmd, e2 := r.ReadByte()
+			if e2 == nil && cmd >= 251 && cmd <= 254 {
+				_, _ = r.ReadByte()
+			}
 			continue
 		}
-		if strings.Contains(lower, "connected to") || strings.Contains(lower, "welcome") {
-			return nil
+		if b == '\r' || b == '\n' {
+			text := strings.TrimSpace(string(cur))
+			cur = cur[:0]
+			if text == "" {
+				continue
+			}
+			lower := strings.ToLower(text)
+			if strings.Contains(lower, "connected to") || strings.Contains(lower, "welcome") {
+				return true, false, nil
+			}
+			if strings.Contains(lower, "invalid") || strings.Contains(lower, "sorry") {
+				return false, true, fmt.Errorf("rejected: %s", text)
+			}
+			continue
 		}
-		if strings.Contains(lower, "invalid") || strings.Contains(lower, "sorry") {
-			return fmt.Errorf("rejected: %s", lower)
+		cur = append(cur, b)
+		if b == ':' {
+			// LinBPQ re-sent the login prompt (e.g. "wa2m:") without a newline!
+			text := strings.TrimSpace(string(cur))
+			lower := strings.ToLower(text)
+			if !strings.Contains(lower, "connected to") {
+				return false, true, fmt.Errorf("rejected (re-prompted %q)", text)
+			}
 		}
 	}
 }

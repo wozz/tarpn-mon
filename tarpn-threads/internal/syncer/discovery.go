@@ -185,7 +185,7 @@ func (s *Syncer) refreshAndReconcile(ctx context.Context) {
 		topo, err := tp.QueryTopology(qctx)
 		cancel()
 		if err != nil {
-			s.log.Debug("local LinBPQ topology query failed", "err", err)
+			s.log.Warn("local LinBPQ topology query failed", "err", err)
 		} else {
 			gotValidTopo = true
 			s.mu.Lock()

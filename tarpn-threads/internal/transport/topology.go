@@ -50,22 +50,7 @@ func (t *LinBPQTransport) queryTopologyOverConn(ctx context.Context, conn net.Co
 	defer cancel()
 
 	r := bufio.NewReader(conn)
-	if err := negotiateTelnet(qCtx, conn, r); err != nil {
-		return TopologySnapshot{}, fmt.Errorf("telnet negotiate: %w", err)
-	}
-	if err := waitPromptOrShortDelay(qCtx, conn, r, 3*time.Second); err != nil {
-		return TopologySnapshot{}, fmt.Errorf("wait login prompt: %w", err)
-	}
-	if _, err := conn.Write([]byte(t.cfg.User + "\r")); err != nil {
-		return TopologySnapshot{}, err
-	}
-	if err := waitPromptOrShortDelay(qCtx, conn, r, 3*time.Second); err != nil {
-		return TopologySnapshot{}, fmt.Errorf("wait password prompt: %w", err)
-	}
-	if _, err := conn.Write([]byte(t.cfg.Password + "\r")); err != nil {
-		return TopologySnapshot{}, err
-	}
-	if err := waitForTelnetLogin(qCtx, conn, r); err != nil {
+	if err := t.authenticateTelnet(qCtx, conn, r); err != nil {
 		return TopologySnapshot{}, fmt.Errorf("linbpq telnet login: %w", err)
 	}
 	drainUntilQuiet(conn, r, 120*time.Millisecond, 400*time.Millisecond)
