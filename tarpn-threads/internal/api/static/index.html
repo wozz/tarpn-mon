@@ -689,12 +689,14 @@ if (Number.isNaN(delayThresholdSec) || delayThresholdSec < 0) delayThresholdSec 
 
 const KIND_LABELS = { 0: 'Chat (0)', 1: 'SetName (1)', 2: 'SetThreadTitle (2)', 3: 'NodeAnnounce (3)' };
 
-const CALL_COLORS = ['#38bdf8', '#34d399', '#f472b6', '#fbbf24', '#a78bfa', '#fb923c', '#2dd4bf', '#f87171'];
-
 function callColor(call) {
-  let h = 0;
-  for (let i = 0; i < call.length; i++) h = (h * 31 + call.charCodeAt(i)) >>> 0;
-  return CALL_COLORS[h % CALL_COLORS.length];
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < call.length; i++) {
+    h ^= call.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const hue = Math.round((h * 137.50776405003785) % 360);
+  return `hsl(${hue}, 70%, 68%)`;
 }
 function fmtId(id) {
   return `${id.node}:${id.epoch.toString(16).padStart(4, '0')}:${id.seq}`;

@@ -58,7 +58,7 @@ func DefaultOptions() Options {
 		ProtoMin:             wire.ProtoMin,
 		ProtoMax:             wire.ProtoMax,
 		Caps:                 wire.DefaultCaps,
-		LingerDuration:       45 * time.Second,
+		LingerDuration:         15 * time.Minute,
 		RelayCoalesce:        1500 * time.Millisecond,
 		BatchPause:           500 * time.Millisecond,
 		GlareDelay:           15 * time.Second,
@@ -891,12 +891,21 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			return 0, err
 		}
 
-		rctx, cancel := context.WithTimeout(ctx, s.opts.ReadTimeout)
-		resp, rn, err := conn.ReadFrame(rctx)
-		cancel()
-		rxTotal += int64(rn)
-		if err != nil {
-			return 0, err
+		var resp wire.Frame
+		for {
+			rctx, cancel := context.WithTimeout(ctx, s.opts.ReadTimeout)
+			rf, rn, err := conn.ReadFrame(rctx)
+			cancel()
+			rxTotal += int64(rn)
+			if err != nil {
+				return 0, err
+			}
+			// If responder sent a simultaneous reverse-Hello wake-up while we were sending Hello, skip it and read the actual reply.
+			if rf.Type == wire.FrameHello {
+				continue
+			}
+			resp = rf
+			break
 		}
 
 		switch resp.Type {
@@ -1095,6 +1104,8 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				if rerr != nil {
 					return txTotal, rxTotal, rerr
 				}
+				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
+				txTotal, rxTotal = 0, 0
 				if !timer.Stop() {
 					select {
 					case <-timer.C:
@@ -1105,7 +1116,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				continue
 			}
 
-			// Watch for remote BYE/EOF while lingering so we release the RF link immediately if responder closes.
+			// Watch for remote reverse-Hello wake-up or BYE/EOF while lingering.
 			waitCtx, waitCancel := context.WithCancel(ctx)
 			type readRes struct {
 				f   wire.Frame
@@ -1128,12 +1139,14 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				if rr.err != nil || rr.f.Type == wire.FrameBye {
 					return txTotal, rxTotal, nil
 				}
-				// If responder initiated a reverse Hello (new data on responder), run a fresh round!
+				// Responder sent a reverse-Hello wake-up (new data on responder) -> run a fresh round on this open circuit!
 				var rerr error
 				caps, rerr = doRound()
 				if rerr != nil {
 					return txTotal, rxTotal, rerr
 				}
+				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
+				txTotal, rxTotal = 0, 0
 				if !timer.Stop() {
 					select {
 					case <-timer.C:
@@ -1149,6 +1162,8 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				if rerr != nil {
 					return txTotal, rxTotal, rerr
 				}
+				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
+				txTotal, rxTotal = 0, 0
 				if !timer.Stop() {
 					select {
 					case <-timer.C:
@@ -1367,20 +1382,35 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 	txTotal, rxTotal = 0, 0
 
 	// Wait for subsequent warm-linger rounds (HELLO) or BYE.
-	// If local data arrives for this peer while we are lingering as responder, break out early
-	// by closing cleanly so we can immediately push (or let the initiator finish without waiting for linger timeout).
+	// When new local/relayed data arrives on the responder during linger, send a reverse-HELLO
+	// wake-up ping over the ALREADY-OPEN circuit so the initiator immediately runs a fresh
+	// bidirectional round with ZERO reconnect/TCHAT overhead!
 	lingerWait := s.opts.LingerDuration + 15*time.Second
 	if lingerWait < 15*time.Second {
 		lingerWait = 15 * time.Second
 	}
+	sendWakeHello := func() error {
+		wn, werr := conn.WriteFrame(ctx, wire.Frame{
+			Type: wire.FrameHello,
+			Hello: &wire.Hello{
+				ProtoMin:  s.opts.ProtoMin,
+				ProtoMax:  s.opts.ProtoMax,
+				Caps:      s.opts.Caps,
+				Node:      s.store.LocalNode(),
+				Epoch:     s.store.Epoch(),
+				StateHash: s.store.StateHash(),
+			},
+		}, 0)
+		txTotal += int64(wn)
+		return werr
+	}
+	wakeSent := false
 	for {
-		// If we have new local/relayed data for this peer while lingering as responder,
-		// notify the initiator cleanly with BYE so both sides release the RF link cleanly,
-		// then our defer will dial back cleanly!
-		if len(s.store.LocalClock().Diff(s.store.PeerKnown(peer))) > 0 {
-			wn, _ := conn.WriteFrame(ctx, wire.Frame{Type: wire.FrameBye, Bye: &wire.Bye{}}, pr.negCaps)
-			txTotal += int64(wn)
-			return txTotal, rxTotal, nil
+		if !wakeSent && len(s.store.LocalClock().Diff(s.store.PeerKnown(peer))) > 0 {
+			if err := sendWakeHello(); err != nil {
+				return txTotal, rxTotal, err
+			}
+			wakeSent = true
 		}
 		rctx, cancel := context.WithTimeout(ctx, lingerWait)
 		stopWatch := make(chan struct{})
@@ -1399,9 +1429,13 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 		rxTotal += int64(rn)
 		if err != nil {
 			if nudged.Load() {
-				wn, _ := conn.WriteFrame(ctx, wire.Frame{Type: wire.FrameBye, Bye: &wire.Bye{}}, pr.negCaps)
-				txTotal += int64(wn)
-				return txTotal, rxTotal, nil
+				if !wakeSent {
+					if werr := sendWakeHello(); werr != nil {
+						return txTotal, rxTotal, werr
+					}
+					wakeSent = true
+				}
+				continue
 			}
 			if errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, os.ErrDeadlineExceeded) || os.IsTimeout(err) || ctx.Err() != nil {
 				return txTotal, rxTotal, nil
@@ -1412,9 +1446,12 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 		case wire.FrameBye:
 			return txTotal, rxTotal, nil
 		case wire.FrameHello:
+			wakeSent = false
 			if err := handleHello(f.Hello); err != nil {
 				return txTotal, rxTotal, err
 			}
+			_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
+			txTotal, rxTotal = 0, 0
 		case wire.FrameAck:
 			// Ignore duplicate/late ACKs
 		default:

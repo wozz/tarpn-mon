@@ -446,3 +446,86 @@ func TestSyncHorizonNewNodeAndSevenDayCutoff(t *testing.T) {
 		t.Fatalf("expected live post to reach B (1 thread) and C (5 threads), got B=%d C=%d", len(tb), len(tc))
 	}
 }
+
+func TestWarmLingerBidirectionalZeroReconnects(t *testing.T) {
+	net := transport.NewMemNetwork()
+	dir := t.TempDir()
+
+	stA, err := store.Open(filepath.Join(dir, "a.db"), "N2IRZ-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stA.Close()
+	stB, err := store.Open(filepath.Join(dir, "b.db"), "WA2M-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stB.Close()
+
+	opts := Options{
+		DiscoveryMode:  DiscoveryModeStatic,
+		LingerDuration: 5 * time.Second,
+		RelayCoalesce:  10 * time.Millisecond,
+		BatchPause:     5 * time.Millisecond,
+		GlareDelay:     200 * time.Millisecond,
+		InitialBackoff: 100 * time.Millisecond,
+		MaxBackoff:     500 * time.Millisecond,
+		ReadTimeout:    2 * time.Second,
+		SyncOnStartup:  false,
+	}
+
+	syA := New(stA, net.NodeTransport("N2IRZ-2"), []transport.PeerConfig{{Call: "WA2M-2"}}, opts, nil)
+	syB := New(stB, net.NodeTransport("WA2M-2"), []transport.PeerConfig{{Call: "N2IRZ-2"}}, opts, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = syA.Start(ctx)
+	_ = syB.Start(ctx)
+	defer syA.Stop()
+	defer syB.Stop()
+
+	waitCount := func(want int) {
+		t.Helper()
+		dl := time.Now().Add(4 * time.Second)
+		for time.Now().Before(dl) {
+			ta, _ := stA.ListThreads(50)
+			tb, _ := stB.ListThreads(50)
+			if len(ta) == want && len(tb) == want {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		ta, _ := stA.ListThreads(50)
+		tb, _ := stB.ListThreads(50)
+		t.Fatalf("timed out waiting for %d threads on both nodes (A=%d B=%d)", want, len(ta), len(tb))
+	}
+
+	// 1. N2IRZ-2 initiates connection by posting a message.
+	if _, err := syA.PostLocalMessage("N2IRZ", "Hey Mike!", "", nil, nil, model.KindChat, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitCount(1)
+
+	// 2. WA2M-2 (the RESPONDER!) replies while the circuit is lingering.
+	if _, err := syB.PostLocalMessage("WA2M", "Hey Don, loud and clear!", "", nil, nil, model.KindChat, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitCount(2)
+
+	// 3. N2IRZ-2 (initiator) replies again.
+	if _, err := syA.PostLocalMessage("N2IRZ", "Staying on the same circuit!", "", nil, nil, model.KindChat, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitCount(3)
+
+	// 4. WA2M-2 (responder) replies a second time.
+	if _, err := syB.PostLocalMessage("WA2M", "Zero reconnects!", "", nil, nil, model.KindChat, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitCount(4)
+
+	connects := net.Stats("N2IRZ-2", "WA2M-2").Connects.Load()
+	if connects != 1 {
+		t.Fatalf("expected exactly 1 connection across 4 back-and-forth messages during linger, got %d", connects)
+	}
+}
