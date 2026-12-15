@@ -18,6 +18,9 @@ import (
 	"tarpn-threads/internal/wire"
 )
 
+// errPeerBye is returned internally when a peer sends a clean FrameBye while we start a new linger round.
+var errPeerBye = errors.New("peer closed session with BYE")
+
 // Options tunes syncer timers, batch budgets, and discovery/overlay routing.
 type Options struct {
 	ProtoMin          uint8
@@ -909,6 +912,8 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 		}
 
 		switch resp.Type {
+		case wire.FrameBye:
+			return 0, errPeerBye
 		case wire.FrameErr:
 			return 0, fmt.Errorf("peer error %d: %s", resp.Err.Code, resp.Err.Message)
 		case wire.FrameOK:
@@ -1073,6 +1078,8 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 					if err != nil {
 						return caps, err
 					}
+				case wire.FrameBye:
+					return caps, errPeerBye
 				case wire.FrameErr:
 					return caps, fmt.Errorf("peer error during pull: %s", bf.Err.Message)
 				default:
@@ -1102,6 +1109,9 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				var rerr error
 				caps, rerr = doRound()
 				if rerr != nil {
+					if errors.Is(rerr, errPeerBye) {
+						return txTotal, rxTotal, nil
+					}
 					return txTotal, rxTotal, rerr
 				}
 				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
@@ -1143,6 +1153,9 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				var rerr error
 				caps, rerr = doRound()
 				if rerr != nil {
+					if errors.Is(rerr, errPeerBye) {
+						return txTotal, rxTotal, nil
+					}
 					return txTotal, rxTotal, rerr
 				}
 				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
@@ -1160,6 +1173,9 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				var rerr error
 				caps, rerr = doRound()
 				if rerr != nil {
+					if errors.Is(rerr, errPeerBye) {
+						return txTotal, rxTotal, nil
+					}
 					return txTotal, rxTotal, rerr
 				}
 				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
@@ -1174,14 +1190,18 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			case <-timer.C:
 				waitCancel()
 				<-readCh
-				wn, _ := conn.WriteFrame(ctx, wire.Frame{Type: wire.FrameBye, Bye: &wire.Bye{}}, caps)
+				byeCtx, byeCancel := context.WithTimeout(ctx, 3*time.Second)
+				wn, _ := conn.WriteFrame(byeCtx, wire.Frame{Type: wire.FrameBye, Bye: &wire.Bye{}}, caps)
+				byeCancel()
 				txTotal += int64(wn)
 				return txTotal, rxTotal, nil
 			}
 		}
 	}
 
-	wn, _ := conn.WriteFrame(ctx, wire.Frame{Type: wire.FrameBye, Bye: &wire.Bye{}}, caps)
+	byeCtx, byeCancel := context.WithTimeout(ctx, 3*time.Second)
+	wn, _ := conn.WriteFrame(byeCtx, wire.Frame{Type: wire.FrameBye, Bye: &wire.Bye{}}, caps)
+	byeCancel()
 	txTotal += int64(wn)
 	return txTotal, rxTotal, nil
 }
@@ -1390,7 +1410,9 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 		lingerWait = 15 * time.Second
 	}
 	sendWakeHello := func() error {
-		wn, werr := conn.WriteFrame(ctx, wire.Frame{
+		wctx, wcancel := context.WithTimeout(ctx, 3*time.Second)
+		defer wcancel()
+		wn, werr := conn.WriteFrame(wctx, wire.Frame{
 			Type: wire.FrameHello,
 			Hello: &wire.Hello{
 				ProtoMin:  s.opts.ProtoMin,
