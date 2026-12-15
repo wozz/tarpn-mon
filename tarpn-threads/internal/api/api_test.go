@@ -124,6 +124,20 @@ func TestAPIThreadsAndReplyTo(t *testing.T) {
 	if len(users) < 2 || !foundBob {
 		t.Fatalf("expected TEST1 and BOB(Robert) in /api/users, got %+v", users)
 	}
+
+	// Confirm /api/active-threads lists the thread with latest reply metadata
+	recActive := httptest.NewRecorder()
+	h.ServeHTTP(recActive, httptest.NewRequest(http.MethodGet, "/api/active-threads", nil))
+	if recActive.Code != http.StatusOK {
+		t.Fatalf("get active-threads status=%d body=%s", recActive.Code, recActive.Body.String())
+	}
+	var active []store.ThreadSummary
+	if err := json.Unmarshal(recActive.Body.Bytes(), &active); err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].LastReplyAuthor != "BOB" || active[0].LastReplyBody != "Nice gain!" || active[0].LastReplyAt == 0 {
+		t.Fatalf("unexpected active-threads response: %+v", active)
+	}
 }
 
 func TestSingleNodeMultiUserAndBotHandle(t *testing.T) {
@@ -203,5 +217,118 @@ func TestSingleNodeMultiUserAndBotHandle(t *testing.T) {
 	}
 	if byCall["WA2M"].Name != "Mike" || byCall["WA2M-BOT"].Name != "TARPN Bot" || byCall["WA2M-BOT"].LastNode != "WA2M-2" {
 		t.Fatalf("expected distinct WA2M and WA2M-BOT users on WA2M-2, got %+v", users)
+	}
+}
+
+func TestMessageEditAndRawLog(t *testing.T) {
+	st, err := store.Open(":memory:", "WA2M-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	netw := transport.NewMemNetwork()
+	sy := syncer.New(st, netw.NodeTransport("WA2M-2"), nil, syncer.DefaultOptions(), nil)
+	srv := New(st, sy, "WA2M", nil)
+	h := srv.Handler()
+
+	// 1. Post original root message as WA2M
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/messages", bytes.NewBufferString(`{"author":"WA2M","body":"Original typo"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("post failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var root model.Message
+	_ = json.Unmarshal(rec.Body.Bytes(), &root)
+
+	// 2. Reject edit from another author via API (403)
+	forgedPayload, _ := json.Marshal(map[string]any{
+		"author":    "N2IRZ",
+		"target_id": root.ID.String(),
+		"body":      "Hijacked!",
+	})
+	recForged := httptest.NewRecorder()
+	h.ServeHTTP(recForged, httptest.NewRequest(http.MethodPost, "/api/control/edit", bytes.NewReader(forgedPayload)))
+	if recForged.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for forged edit, got %d %s", recForged.Code, recForged.Body.String())
+	}
+
+	// 3. Even if a forged KindEditMessage arrives over RF from another peer, store must ignore it.
+	if _, err := st.InsertMessages([]model.Message{{
+		ID:         model.MsgID{Node: "N2IRZ-2", Epoch: 1, Seq: 1},
+		Author:     "N2IRZ",
+		CreatedAt:  root.CreatedAt + 100,
+		ThreadRoot: &root.ID,
+		ReplyTo:    &root.ID,
+		Kind:       model.KindEditMessage,
+		Body:       "RF forged edit",
+	}}); err != nil {
+		t.Fatalf("insert remote forged edit: %v", err)
+	}
+
+	// 4. Legitimate edit by WA2M succeeds
+	editPayload, _ := json.Marshal(map[string]any{
+		"author":    "WA2M",
+		"target_id": root.ID.String(),
+		"body":      "Corrected text",
+	})
+	recEdit := httptest.NewRecorder()
+	h.ServeHTTP(recEdit, httptest.NewRequest(http.MethodPost, "/api/control/edit", bytes.NewReader(editPayload)))
+	if recEdit.Code != http.StatusCreated {
+		t.Fatalf("edit failed: %d %s", recEdit.Code, recEdit.Body.String())
+	}
+
+	// 5. Insert an unknown/future message kind (kind=99) over RF
+	if _, err := st.InsertMessages([]model.Message{{
+		ID:        model.MsgID{Node: "N2IRZ-2", Epoch: 1, Seq: 2},
+		Author:    "N2IRZ",
+		CreatedAt: root.CreatedAt + 200,
+		Kind:      99,
+		Body:      `{"future":"feature"}`,
+		ExtBlob:   []byte{0x01, 0x02, 0xab},
+	}}); err != nil {
+		t.Fatalf("insert unknown kind: %v", err)
+	}
+
+	// 6. Verify /api/threads returns edited body + original_body + edited_at, ignoring forged edit
+	recT := httptest.NewRecorder()
+	h.ServeHTTP(recT, httptest.NewRequest(http.MethodGet, "/api/threads", nil))
+	var threads []store.ThreadSummary
+	_ = json.Unmarshal(recT.Body.Bytes(), &threads)
+	if len(threads) != 1 || threads[0].Root == nil {
+		t.Fatalf("expected 1 thread, got %+v", threads)
+	}
+	if threads[0].Root.Body != "Corrected text" || threads[0].Root.OriginalBody != "Original typo" || threads[0].Root.EditedAt == 0 {
+		t.Fatalf("unexpected edited root: %+v", threads[0].Root)
+	}
+
+	// 7. Verify /api/raw returns all 4 immutable raw records (original chat, forged edit, valid edit, unknown kind=99)
+	recR := httptest.NewRecorder()
+	h.ServeHTTP(recR, httptest.NewRequest(http.MethodGet, "/api/raw", nil))
+	if recR.Code != http.StatusOK {
+		t.Fatalf("raw log status=%d body=%s", recR.Code, recR.Body.String())
+	}
+	var rawResp struct {
+		Total    int             `json:"total"`
+		Messages []model.Message `json:"messages"`
+	}
+	if err := json.Unmarshal(recR.Body.Bytes(), &rawResp); err != nil {
+		t.Fatal(err)
+	}
+	if rawResp.Total != 4 || len(rawResp.Messages) != 4 {
+		t.Fatalf("expected 4 raw messages, got total=%d len=%d", rawResp.Total, len(rawResp.Messages))
+	}
+	foundUnknown := false
+	foundOriginal := false
+	for _, m := range rawResp.Messages {
+		if m.Kind == 99 && len(m.ExtBlob) == 3 {
+			foundUnknown = true
+		}
+		if m.ID == root.ID && m.Body == "Original typo" && m.OriginalBody == "" {
+			foundOriginal = true
+		}
+	}
+	if !foundUnknown || !foundOriginal {
+		t.Fatalf("raw log missing expected records: unknown=%v orig=%v msgs=%+v", foundUnknown, foundOriginal, rawResp.Messages)
 	}
 }

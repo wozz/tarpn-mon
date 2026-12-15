@@ -17,6 +17,8 @@ const (
 	KindSetThreadTitle uint8 = 2
 	// KindNodeAnnounce advertises a tarpn-threads node's dial target and direct RF neighbors.
 	KindNodeAnnounce uint8 = 3
+	// KindEditMessage replaces the displayed body of ReplyTo (must match original Author).
+	KindEditMessage uint8 = 4
 
 	// MaxDisplayNameBytes caps operator display names.
 	MaxDisplayNameBytes = 32
@@ -164,6 +166,9 @@ type Message struct {
 	Body       string `json:"body"`
 	// ExtBlob carries opaque TLV extensions for forward compatibility across older nodes.
 	ExtBlob []byte `json:"ext_blob,omitempty"`
+	// View-only resolved edit metadata (not persisted on the wire; original body stays immutable in DB).
+	EditedAt     int64  `json:"edited_at,omitempty"`
+	OriginalBody string `json:"original_body,omitempty"`
 }
 
 // Validate checks bounds and canonicalizes callsigns.
@@ -232,6 +237,14 @@ func (m *Message) Validate() error {
 		}
 		m.ThreadRoot = nil
 		m.ReplyTo = nil
+		m.Subject = ""
+	case KindEditMessage:
+		if m.ReplyTo == nil {
+			return fmt.Errorf("edit control message requires reply_to")
+		}
+		if strings.TrimSpace(m.Body) == "" {
+			return fmt.Errorf("empty edit body")
+		}
 		m.Subject = ""
 	}
 	return nil

@@ -87,18 +87,23 @@
   main { flex: 1; display: flex; min-height: 0; }
   .stream { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   .thread-pane {
+    position: relative;
     width: 430px;
-    max-width: 46vw;
+    min-width: 260px;
+    max-width: 75vw;
     display: flex;
     flex-direction: column;
     background: var(--panel);
     border-left: 1px solid var(--border);
+    flex-shrink: 0;
   }
   .thread-pane.hidden { display: none; }
 
   .users-pane {
+    position: relative;
     width: 245px;
-    max-width: 35vw;
+    min-width: 180px;
+    max-width: 50vw;
     display: flex;
     flex-direction: column;
     background: var(--panel);
@@ -106,6 +111,158 @@
     flex-shrink: 0;
   }
   .users-pane.hidden { display: none; }
+
+  /* Drag-to-resize handle on left edge of side columns */
+  .resize-handle {
+    position: absolute;
+    left: -3px;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: col-resize;
+    z-index: 20;
+    transition: background 0.12s;
+  }
+  .resize-handle:hover,
+  .resize-handle.dragging {
+    background: var(--accent);
+  }
+  body.resizing-col {
+    cursor: col-resize !important;
+    user-select: none;
+  }
+
+  /* Horizontal day boundary divider */
+  .day-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 16px 6px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    user-select: none;
+  }
+  .day-divider::before,
+  .day-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .day-divider span {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  /* Inline message edit & (edited) indicator */
+  .edited-tag {
+    font-size: 11px;
+    color: var(--muted);
+    margin-left: 5px;
+    user-select: none;
+  }
+  .inline-edit-box {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .inline-edit-box textarea {
+    width: 100%;
+    min-height: 52px;
+    max-height: 180px;
+    resize: vertical;
+    line-height: 1.4;
+    padding: 6px 8px;
+  }
+  .inline-edit-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* Raw log modal */
+  .modal.wide {
+    width: 920px;
+    max-width: 96vw;
+  }
+  #rawModal { z-index: 65; }
+  .rawlog-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .rawlog-bar select {
+    font: inherit;
+    font-size: 12px;
+    color: var(--text);
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+  }
+  .rawlog-bar input {
+    flex: 1;
+    min-width: 160px;
+    font-size: 12px;
+    padding: 4px 8px;
+  }
+  .rawlog-table-wrap {
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--code-bg);
+    max-height: 64vh;
+  }
+  .rawlog-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+  }
+  .rawlog-table th, .rawlog-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+    vertical-align: top;
+  }
+  .rawlog-table th {
+    position: sticky;
+    top: 0;
+    background: var(--panel2);
+    z-index: 2;
+  }
+  .rawlog-table tbody tr { cursor: pointer; }
+  .rawlog-table tbody tr:hover { background: var(--hover); }
+  .rawlog-table td.raw-preview {
+    white-space: normal;
+    word-break: break-word;
+    min-width: 220px;
+    max-width: 380px;
+  }
+  .kind-pill {
+    display: inline-block;
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .kind-pill.unknown {
+    color: var(--amber);
+    border-color: rgba(251, 191, 36, 0.35);
+    background: rgba(251, 191, 36, 0.1);
+  }
+  .kind-pill.chat { color: var(--text); }
+  .kind-pill.edit { color: var(--accent); border-color: rgba(56, 189, 248, 0.3); }
   .users-header {
     padding: 10px 12px;
     border-bottom: 1px solid var(--border);
@@ -133,9 +290,42 @@
     transition: background 0.1s;
   }
   .user-row:hover { background: var(--hover); }
-  .user-row-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-  .user-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; align-self: center; }
-  .user-row-meta { font-size: 11px; color: var(--muted); padding-left: 13px; display: flex; justify-content: space-between; gap: 6px; }
+  .user-row-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .user-color-input {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+  .user-color-input::-webkit-color-swatch-wrapper { padding: 0; }
+  .user-color-input::-webkit-color-swatch { border: none; border-radius: 50%; }
+  .user-color-input::-moz-color-swatch { border: none; border-radius: 50%; }
+  .user-color-reset {
+    margin-left: auto;
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-size: 12px;
+    padding: 0 4px;
+    border-radius: 4px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .user-color-reset:hover { background: var(--panel2); color: var(--text); }
+  .users-hint {
+    font-size: 11px;
+    color: var(--muted);
+    padding: 5px 10px 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .user-row-meta { font-size: 11px; color: var(--muted); padding-left: 20px; display: flex; justify-content: space-between; gap: 6px; }
 
   /* @mention pill inside messages */
   .mention {
@@ -467,9 +657,11 @@
     white-space: pre;
   }
   .md blockquote {
-    margin: 3px 0;
-    padding: 1px 8px;
-    border-left: 3px solid var(--border);
+    margin: 4px 0;
+    padding: 3px 10px;
+    border-left: 3px solid var(--accent);
+    background: rgba(56, 189, 248, 0.05);
+    border-radius: 0 4px 4px 0;
     color: var(--muted);
   }
   .md a { color: var(--accent); text-decoration: none; }
@@ -537,12 +729,247 @@
     align-items: center;
   }
   .reply-banner.open { display: flex; }
+  .emoji-btn {
+    padding: 6px 8px;
+    font-size: 15px;
+    line-height: 1.2;
+    flex-shrink: 0;
+  }
+  .emoji-popover {
+    position: fixed;
+    width: 310px;
+    max-width: calc(100vw - 16px);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    display: none;
+    flex-direction: column;
+    z-index: 60;
+    overflow: hidden;
+  }
+  .emoji-popover.open { display: flex; }
+  .emoji-search-wrap {
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .emoji-search-wrap input {
+    width: 100%;
+    font-size: 12px;
+    padding: 5px 8px;
+  }
+  .emoji-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel2);
+    overflow-x: auto;
+  }
+  .emoji-tab {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    font-size: 11px;
+    padding: 3px 7px;
+    border-radius: 5px;
+    white-space: nowrap;
+  }
+  .emoji-tab.active, .emoji-tab:hover {
+    background: var(--panel);
+    color: var(--text);
+    border-color: var(--border);
+  }
+  .emoji-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 2px;
+    padding: 6px;
+    max-height: 210px;
+    overflow-y: auto;
+  }
+  .emoji-item {
+    background: transparent;
+    border: none;
+    font-size: 18px;
+    line-height: 1;
+    padding: 6px 2px;
+    border-radius: 6px;
+    cursor: pointer;
+    text-align: center;
+  }
+  .emoji-item:hover { background: var(--panel2); }
+  .emoji-foot {
+    padding: 4px 8px;
+    font-size: 11px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    background: var(--panel2);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Help modal formatting */
+  .help-sec h3 {
+    margin: 0 0 6px 0;
+    font-size: 13px;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .help-sec p, .help-sec li {
+    margin: 4px 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text);
+  }
+  .help-sec ul { margin: 4px 0 0 18px; padding: 0; }
+  .help-sec code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+  .help-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    margin-top: 4px;
+  }
+  .help-table th, .help-table td {
+    text-align: left;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .help-table th { color: var(--muted); font-weight: 600; font-size: 11.5px; }
+
   .empty-state {
     margin: auto;
     color: var(--muted);
     font-size: 13px;
     padding: 24px;
     text-align: center;
+  }
+
+  /* Active Threads sidebar + unread indicators */
+  .threads-pane {
+    position: relative;
+    width: 300px;
+    min-width: 220px;
+    max-width: 55vw;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .threads-pane.hidden { display: none; }
+  .unread-badge {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: var(--accent);
+    color: #0b1118;
+    line-height: 1.45;
+  }
+  .unread-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  .thread-bar.unread {
+    border-color: rgba(56, 189, 248, 0.35);
+    background: rgba(56, 189, 248, 0.08);
+  }
+  .active-thread-row {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    border-left: 3px solid transparent;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: background 0.1s;
+  }
+  .active-thread-row:hover { background: var(--hover); }
+  .active-thread-row.selected { background: var(--selected); }
+  .active-thread-row.unread {
+    border-left-color: var(--accent);
+    background: rgba(56, 189, 248, 0.05);
+  }
+  .active-thread-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .active-thread-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .active-thread-time {
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .active-thread-preview {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .active-thread-meta {
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  /* Floating toast banner for off-screen thread replies */
+  .thread-toast {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 14px;
+    background: #172536;
+    border-top: 1px solid rgba(56, 189, 248, 0.45);
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+  .thread-toast.open { display: flex; }
+  .thread-toast-text {
+    min-width: 0;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .thread-toast-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
 </style>
 </head>
@@ -559,9 +986,12 @@
     <span class="field-lbl">Name:</span>
     <input id="nameInput" style="width:110px" maxlength="32" placeholder="Display name">
     <button onclick="saveDisplayName()" title="Broadcast display name control message">Set</button>
+    <button id="threadsToggleBtn" onclick="toggleThreadsPane()" title="Active threads sorted by latest reply">Threads</button>
     <button id="usersToggleBtn" onclick="toggleUsers()">Users</button>
     <button onclick="togglePeers()">Peers / RF</button>
     <button onclick="triggerSync()">Sync</button>
+    <button onclick="openRawLogModal()" title="Inspect all stored messages, control events, and unknown kinds">Raw Log</button>
+    <button onclick="openHelpModal()" title="Usage &amp; Markdown guide">? Help</button>
   </div>
 </header>
 
@@ -598,16 +1028,26 @@
     <div id="streamScroll" class="scroll-wrap">
       <div id="threadList" class="msg-list"></div>
     </div>
+    <div id="threadToast" class="thread-toast">
+      <div id="threadToastText" class="thread-toast-text"></div>
+      <div class="thread-toast-actions">
+        <button id="threadToastMoreBtn" class="subtle" style="display:none" onclick="openThreadsPaneFromToast()"></button>
+        <button class="primary" onclick="openLatestToastThread()">Open Thread</button>
+        <button class="subtle" onclick="dismissThreadToast()" title="Dismiss">✕</button>
+      </div>
+    </div>
     <div class="composer">
       <div id="mainMentionMenu" class="mention-menu"></div>
       <div class="composer-row">
-        <textarea id="mainBody" rows="1" placeholder="Message TARPN... (Enter to send, Shift+Enter for newline, @ to mention, **bold** *italic* `code`)"></textarea>
+        <textarea id="mainBody" rows="1" placeholder="Message TARPN... (Enter to send, Shift+Enter for newline, @ to mention)"></textarea>
+        <button class="emoji-btn" type="button" onclick="toggleEmojiPicker(event, 'mainBody')" title="Insert emoji">😀</button>
         <button class="primary" onclick="postMain()">Send</button>
       </div>
     </div>
   </section>
 
   <aside id="threadPane" class="thread-pane hidden">
+    <div id="threadResizeHandle" class="resize-handle" title="Drag to resize thread pane"></div>
     <div class="thread-header">
       <div class="thread-title-wrap" id="threadTitleDisplay">
         <span id="threadTitleText" class="thread-title-text">Thread</span>
@@ -631,12 +1071,29 @@
       </div>
       <div class="composer-row">
         <textarea id="replyBody" rows="1" placeholder="Reply in thread... (Enter to send, Shift+Enter for newline, @ to mention)"></textarea>
+        <button class="emoji-btn" type="button" onclick="toggleEmojiPicker(event, 'replyBody')" title="Insert emoji">😀</button>
         <button class="primary" onclick="postReply()">Reply</button>
       </div>
     </div>
   </aside>
 
+  <aside id="threadsPane" class="threads-pane hidden">
+    <div id="threadsResizeHandle" class="resize-handle" title="Drag to resize threads pane"></div>
+    <div class="users-header">
+      <strong id="threadsPaneTitle">Active Threads</strong>
+      <div style="display:flex;align-items:center;gap:4px">
+        <button class="subtle" onclick="markAllThreadsRead()" title="Mark all threads as read">Mark read</button>
+        <button class="subtle" onclick="toggleThreadsPane()" title="Close threads list">✕</button>
+      </div>
+    </div>
+    <div class="users-filter">
+      <input id="threadsFilterInput" placeholder="Filter threads..." oninput="renderThreadsPane()">
+    </div>
+    <div id="activeThreadsList" class="users-list"></div>
+  </aside>
+
   <aside id="usersPane" class="users-pane hidden">
+    <div id="usersResizeHandle" class="resize-handle" title="Drag to resize users pane"></div>
     <div class="users-header">
       <strong id="usersPaneTitle">Users</strong>
       <button class="subtle" onclick="toggleUsers()" title="Close user list">✕</button>
@@ -644,9 +1101,46 @@
     <div class="users-filter">
       <input id="usersFilterInput" placeholder="Filter callsign or name..." oninput="renderUsersPane()">
     </div>
+    <div class="users-hint">Click row to @mention · Click dot to set local color</div>
     <div id="usersList" class="users-list"></div>
   </aside>
 </main>
+
+<div id="rawLogModal" class="modal-backdrop" onclick="if(event.target===this)closeRawLogModal()">
+  <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="rawLogModalTitle">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:8px">
+        <strong id="rawLogModalTitle">Raw Message Log</strong>
+        <span id="rawLogCount" class="pill">0</span>
+      </div>
+      <button class="subtle" onclick="closeRawLogModal()" title="Close (Esc)">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="rawlog-bar">
+        <select id="rawLogKindFilter" onchange="renderRawLogTable()">
+          <option value="all">All kinds</option>
+          <option value="unknown">Unknown / Future only</option>
+          <option value="0">Chat (0)</option>
+          <option value="1">SetName (1)</option>
+          <option value="2">SetThreadTitle (2)</option>
+          <option value="3">NodeAnnounce (3)</option>
+          <option value="4">EditMessage (4)</option>
+        </select>
+        <input id="rawLogSearch" placeholder="Filter by ID, author, node, kind, or body..." oninput="renderRawLogTable()">
+        <button onclick="loadRawLog()">Refresh</button>
+      </div>
+      <div class="rawlog-table-wrap">
+        <table class="rawlog-table">
+          <thead>
+            <tr><th>RX Time</th><th>Orig Time</th><th>ID</th><th>Kind</th><th>Author</th><th>Body / Payload</th></tr>
+          </thead>
+          <tbody id="rawLogBody"></tbody>
+        </table>
+      </div>
+      <div style="font-size:11px;color:var(--muted)">Click any row to inspect full headers, unparsed body, TLV ext_blob, and raw JSON. Includes unrecognized future message kinds stored verbatim.</div>
+    </div>
+  </div>
+</div>
 
 <div id="rawModal" class="modal-backdrop" onclick="if(event.target===this)closeRawModal()">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rawModalTitle">
@@ -674,12 +1168,104 @@
   </div>
 </div>
 
+<div id="helpModal" class="modal-backdrop" onclick="if(event.target===this)closeHelpModal()">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+    <div class="modal-head">
+      <strong id="helpModalTitle">TARPN Threads — Help &amp; Formatting</strong>
+      <button class="subtle" onclick="closeHelpModal()" title="Close (Esc)">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="help-sec">
+        <h3>Messaging, Editing &amp; Threading</h3>
+        <ul>
+          <li><code>Enter</code> sends a message; <code>Shift+Enter</code> inserts a newline.</li>
+          <li>Hover any message in the main stream to <strong>💬 Reply</strong> (opens thread drawer), <strong>🏷️ Title</strong> (name or rename a thread), <strong>✎ Edit</strong> (on your own messages), or <strong>{ } Raw</strong> (inspect headers &amp; unparsed body).</li>
+          <li>Inside a thread, hover any message to <strong>↩ Reply</strong> to that specific message, <strong>✎ Edit</strong> your own message, or open <strong>{ } Raw</strong>.</li>
+          <li><strong>Message editing:</strong> Edits broadcast a small control event and mark the message <code>(edited)</code>. The original message stays immutable in SQLite and remains inspectable in <strong>{ } Raw</strong> and <strong>Raw Log</strong>.</li>
+          <li><strong>Layout:</strong> Drag the left edge of the <strong>Thread</strong>, <strong>Threads</strong>, or <strong>Users</strong> sidebars to resize them (saved locally). Horizontal dividers mark day boundaries in both chat and threads.</li>
+          <li><strong>Off-screen thread replies:</strong> Click <strong>Threads</strong> in the header to browse all active threads sorted by latest reply (with unread badges). When a reply arrives for an older off-screen thread, a floating banner also appears above the composer so you can jump straight to it.</li>
+        </ul>
+      </div>
+      <div class="help-sec">
+        <h3>Markdown Formatting</h3>
+        <table class="help-table">
+          <thead><tr><th>You Type</th><th>Renders As</th></tr></thead>
+          <tbody>
+            <tr><td><code>**bold**</code></td><td><strong>bold</strong></td></tr>
+            <tr><td><code>*italic*</code> or <code>_italic_</code></td><td><em>italic</em></td></tr>
+            <tr><td><code>~~strike~~</code></td><td><del>strike</del></td></tr>
+            <tr><td><code>`inline code`</code></td><td><code>inline code</code></td></tr>
+            <tr><td><code>```<br>code block<br>```</code></td><td>Multi-line monospace code block</td></tr>
+            <tr><td><code>&gt; quoted line<br>&gt; second line</code></td><td><div class="md" style="display:inline-block;width:100%"><blockquote>quoted line<br>second line</blockquote></div></td></tr>
+            <tr><td><code>https://tarpn.net</code></td><td>Clickable external link</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="help-sec">
+        <h3>@Mentions, Emojis &amp; User Colors</h3>
+        <ul>
+          <li>Type <code>@</code> to autocomplete known callsigns or display names (<code>↑</code>/<code>↓</code> + <code>Enter</code>/<code>Tab</code>), or click any user in the <strong>Users</strong> panel.</li>
+          <li>Click <strong>😀</strong> beside the Send/Reply box to open the offline emoji picker (hold <code>Shift</code> while clicking to insert multiple).</li>
+          <li>Set your display name in the top bar (<strong>Name</strong> → <strong>Set</strong>) to broadcast it to peers.</li>
+          <li><strong>Local Color Override:</strong> Open <strong>Users</strong> and click the colored dot next to any callsign to pick a custom color. Saved locally in this browser only (0 RF traffic); click <strong>↺</strong> to reset to default.</li>
+        </ul>
+      </div>
+      <div class="help-sec">
+        <h3>Peers / RF Drawer &amp; Buttons</h3>
+        <ul>
+          <li><strong>routing: auto / static</strong> badge — shows whether automatic topology discovery &amp; least-hop pruning are enabled or locked to <code>config.json</code>.</li>
+          <li><strong>+ Add Peer</strong> (auto mode) — manually add a seed/peer callsign (autocompletes from local LinBPQ routes &amp; nodes) and trigger an immediate sync.</li>
+          <li><strong>Refresh Topology</strong> — re-reads local LinBPQ <code>ROUTES</code> and <code>NODES</code> tables (<strong>0 RF TX</strong>) to immediately pick up new links or <code>-5</code> advertisements.</li>
+          <li><strong>Scan Neighbors</strong> — probes unknown direct 1-hop RF neighbors once for <code>TCHAT</code> to discover stock TARPN peers that do not advertise a <code>-5</code> SSID.</li>
+          <li><strong>Show "delayed by" after: N sec</strong> — local browser threshold for showing amber <code>delayed</code> badges when receive time lags originator time.</li>
+          <li><strong>Sync</strong> (header) — immediately nudges all active peers to check for pending messages.</li>
+          <li><strong>Peer Table Columns:</strong> <code>Role</code> is <code>active</code> (syncing least-hop neighbor), <code>standby (via X)</code> (pruned redundant peer kept ready for automatic failover), or <code>static</code>; <code>Mode</code> shows direct AX.25/<code>-5</code> vs. NET/ROM; <code>Pending</code> is outbound unsent count; <code>✕</code> removes a peer in auto mode.</li>
+        </ul>
+      </div>
+      <div class="help-sec">
+        <h3>Raw Log, Timestamps &amp; Store-and-Forward</h3>
+        <ul>
+          <li><strong>Raw Log</strong> (header) — shows the complete immutable local event log (chat, display names, thread titles, node announcements, edits, and any <em>unknown/future</em> message kinds from newer versions). Click any row to inspect full headers and TLV <code>ext_blob</code>.</li>
+          <li>Message times show the <strong>originator timestamp</strong>. Hover any timestamp to compare originator vs. local receive time.</li>
+          <li><strong>Store-and-forward:</strong> Nodes sync backlogs automatically when RF links heal (up to 7 days of offline history by default; brand-new nodes start from install time forward).</li>
+          <li><strong>Warm linger:</strong> Active RF links stay open for 15 minutes of idle time by default so interactive chat avoids repeated NET/ROM reconnect overhead.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="emojiPicker" class="emoji-popover" role="dialog" aria-label="Emoji picker">
+  <div class="emoji-search-wrap">
+    <input id="emojiSearchInput" placeholder="Search emoji (e.g. radio, rain, thumbs)..." oninput="renderEmojiGrid()">
+  </div>
+  <div id="emojiTabs" class="emoji-tabs"></div>
+  <div id="emojiGrid" class="emoji-grid"></div>
+  <div class="emoji-foot">
+    <span id="emojiHoverLabel">Pick an emoji</span>
+    <span>Shift+Click keeps open</span>
+  </div>
+</div>
+
 <script>
 let selectedRootId = null;
 let selectedThreadTitle = '';
 let selectedReplyTo = null;
 let threadMsgsById = {};
 let allMsgsById = {};
+let rawMsgsById = {};
+let rawLogMessages = [];
+let rawLogTotal = 0;
+let editingMsgId = null;
+let activeThreadsList = [];
+let activeThreadsById = {};
+let offscreenAlerts = [];
+let threadSeenInitialized = localStorage.getItem('tarpn_thread_seen') !== null;
+let threadSeenMap = {};
+try {
+  const savedSeen = JSON.parse(localStorage.getItem('tarpn_thread_seen') || '{}');
+  if (savedSeen && typeof savedSeen === 'object') threadSeenMap = savedSeen;
+} catch {}
 let threadTitlesById = {};
 let displayNames = {};
 let usersList = [];
@@ -687,16 +1273,73 @@ let usersByCall = {};
 let delayThresholdSec = Number(localStorage.getItem('tarpn_delay_thresh_sec') ?? 60);
 if (Number.isNaN(delayThresholdSec) || delayThresholdSec < 0) delayThresholdSec = 60;
 
-const KIND_LABELS = { 0: 'Chat (0)', 1: 'SetName (1)', 2: 'SetThreadTitle (2)', 3: 'NodeAnnounce (3)' };
+let userColorOverrides = {};
+try {
+  const saved = JSON.parse(localStorage.getItem('tarpn_user_colors') || '{}');
+  if (saved && typeof saved === 'object') userColorOverrides = saved;
+} catch {}
 
-function callColor(call) {
+const KIND_LABELS = {
+  0: 'Chat (0)',
+  1: 'SetName (1)',
+  2: 'SetThreadTitle (2)',
+  3: 'NodeAnnounce (3)',
+  4: 'EditMessage (4)',
+};
+
+function callHue(call) {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < call.length; i++) {
     h ^= call.charCodeAt(i);
     h = Math.imul(h, 16777619) >>> 0;
   }
-  const hue = Math.round((h * 137.50776405003785) % 360);
-  return `hsl(${hue}, 70%, 68%)`;
+  return Math.round((h * 137.50776405003785) % 360);
+}
+function hslToHex(h, s, l) {
+  s /= 100;
+  l /= 100;
+  const k = n => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const hex = x => Math.round(255 * x).toString(16).padStart(2, '0');
+  return `#${hex(f(0))}${hex(f(8))}${hex(f(4))}`;
+}
+function defaultCallColor(call) {
+  return `hsl(${callHue(String(call || '').toUpperCase())}, 70%, 68%)`;
+}
+function callColor(call) {
+  const upper = String(call || '').toUpperCase();
+  if (userColorOverrides[upper]) return userColorOverrides[upper];
+  return defaultCallColor(upper);
+}
+function callColorHex(call) {
+  const upper = String(call || '').toUpperCase();
+  if (userColorOverrides[upper]) return userColorOverrides[upper];
+  return hslToHex(callHue(upper), 70, 68);
+}
+function persistUserColors() {
+  try {
+    localStorage.setItem('tarpn_user_colors', JSON.stringify(userColorOverrides));
+  } catch {}
+}
+function applyUserColor(call, hex, rerenderUsers = false) {
+  const upper = String(call || '').toUpperCase();
+  if (!upper) return;
+  if (hex) userColorOverrides[upper] = hex;
+  else delete userColorOverrides[upper];
+  persistUserColors();
+  loadThreads(false);
+  if (selectedRootId) refreshOpenThread(false);
+  if (rerenderUsers && !document.getElementById('usersPane').classList.contains('hidden')) {
+    renderUsersPane();
+  }
+}
+function openHelpModal() {
+  closeEmojiPicker();
+  document.getElementById('helpModal').classList.add('open');
+}
+function closeHelpModal() {
+  document.getElementById('helpModal').classList.remove('open');
 }
 function fmtId(id) {
   return `${id.node}:${id.epoch.toString(16).padStart(4, '0')}:${id.seq}`;
@@ -704,6 +1347,30 @@ function fmtId(id) {
 function fmtTime(ts) {
   if (!ts) return '--:--';
   return new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+function localDayKey(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function fmtDayLabel(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const todayKey = localDayKey(Math.floor(now.getTime() / 1000));
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  const yestKey = localDayKey(Math.floor(yest.getTime() / 1000));
+  const key = localDayKey(ts);
+  if (key === todayKey) return 'Today';
+  if (key === yestKey) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+function makeDayDivider(ts) {
+  const div = document.createElement('div');
+  div.className = 'day-divider';
+  div.innerHTML = `<span>${esc(fmtDayLabel(ts))}</span>`;
+  return div;
 }
 function fmtFullTime(ts) {
   if (!ts) return 'unknown';
@@ -779,8 +1446,10 @@ function decodeBase64Hex(b64) {
     return b64;
   }
 }
-function openRawModal(idStr) {
-  const m = allMsgsById[idStr] || threadMsgsById[idStr];
+function openRawModal(idStr, preferRaw = false) {
+  const m = preferRaw
+    ? (rawMsgsById[idStr] || allMsgsById[idStr] || threadMsgsById[idStr])
+    : (allMsgsById[idStr] || threadMsgsById[idStr] || rawMsgsById[idStr]);
   if (!m) return;
   const sent = m.created_at || 0;
   const rx = m.received_at || sent;
@@ -799,6 +1468,10 @@ function openRawModal(idStr) {
     ['Received-Time', `${fmtFullTime(rx)} [unix ${rx}]`],
     ['Delivery-Delta', delayStr],
   ];
+  if (m.edited_at) {
+    rows.push(['Edited-At', `${fmtFullTime(m.edited_at)} [unix ${m.edited_at}]`]);
+    if (m.original_body !== undefined) rows.push(['Original-Body', m.original_body]);
+  }
   if (m.thread_root) {
     const tr = fmtId(m.thread_root);
     const tTitle = threadTitlesById[tr] ? ` — "${threadTitlesById[tr]}"` : '';
@@ -820,6 +1493,79 @@ function openRawModal(idStr) {
 }
 function closeRawModal() {
   document.getElementById('rawModal').classList.remove('open');
+}
+
+async function openRawLogModal() {
+  closeEmojiPicker();
+  document.getElementById('rawLogModal').classList.add('open');
+  await loadRawLog();
+}
+function closeRawLogModal() {
+  document.getElementById('rawLogModal').classList.remove('open');
+}
+async function loadRawLog() {
+  const data = await fetch('/api/raw?limit=500').then(r => r.json());
+  rawLogMessages = data.messages || [];
+  rawLogTotal = data.total ?? rawLogMessages.length;
+  rawMsgsById = {};
+  for (const m of rawLogMessages) {
+    rawMsgsById[fmtId(m.id)] = m;
+  }
+  renderRawLogTable();
+}
+function fmtShortDateTime(ts) {
+  if (!ts) return '-';
+  const d = new Date(ts * 1000);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${mm}-${dd} ${fmtTime(ts)}`;
+}
+function renderRawLogTable() {
+  const kindFilter = document.getElementById('rawLogKindFilter').value;
+  const q = (document.getElementById('rawLogSearch').value || '').trim().toLowerCase();
+  const tbody = document.getElementById('rawLogBody');
+  tbody.innerHTML = '';
+
+  const filtered = rawLogMessages.filter(m => {
+    const isKnown = Object.prototype.hasOwnProperty.call(KIND_LABELS, m.kind);
+    if (kindFilter === 'unknown' && isKnown) return false;
+    if (kindFilter !== 'all' && kindFilter !== 'unknown' && String(m.kind) !== kindFilter) return false;
+    if (!q) return true;
+    const idStr = fmtId(m.id).toLowerCase();
+    const kindStr = (KIND_LABELS[m.kind] || `unknown ${m.kind}`).toLowerCase();
+    return idStr.includes(q) ||
+      (m.author || '').toLowerCase().includes(q) ||
+      (m.body || '').toLowerCase().includes(q) ||
+      (m.subject || '').toLowerCase().includes(q) ||
+      kindStr.includes(q);
+  });
+
+  document.getElementById('rawLogCount').textContent = `${filtered.length} / ${rawLogTotal}`;
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">No matching raw log entries</td></tr>';
+    return;
+  }
+  for (const m of filtered) {
+    const idStr = fmtId(m.id);
+    const isKnown = Object.prototype.hasOwnProperty.call(KIND_LABELS, m.kind);
+    const kindLabel = isKnown ? KIND_LABELS[m.kind] : `Unknown (${m.kind})`;
+    const pillCls = !isKnown ? 'unknown' : (m.kind === 0 ? 'chat' : (m.kind === 4 ? 'edit' : ''));
+    let preview = (m.body || '').replace(/\s+/g, ' ');
+    if (preview.length > 120) preview = preview.slice(0, 120) + '…';
+    if (m.kind === 4 && m.reply_to) preview = `[→ ${fmtId(m.reply_to)}] ${preview}`;
+    if (m.kind === 2 && m.thread_root) preview = `[→ ${fmtId(m.thread_root)}] ${preview}`;
+    if (m.ext_blob) preview += ` [ext_blob]`;
+    const tr = document.createElement('tr');
+    tr.onclick = () => openRawModal(idStr, true);
+    tr.innerHTML = `
+      <td>${esc(fmtShortDateTime(m.received_at || m.created_at))}</td>
+      <td>${esc(fmtShortDateTime(m.created_at))}</td>
+      <td>${esc(idStr)}</td>
+      <td><span class="kind-pill ${pillCls}">${esc(kindLabel)}</span></td>
+      <td style="color:${callColor(m.author)}">${esc(m.author)}</td>
+      <td class="raw-preview">${esc(preview)}</td>`;
+    tbody.appendChild(tr);
+  }
 }
 function copyRawField(elId) {
   const txt = document.getElementById(elId).textContent;
@@ -850,14 +1596,27 @@ function renderMarkdown(raw) {
   // Escape all remaining raw HTML.
   text = esc(text);
 
-  // Process line-by-line for blockquotes (> ...).
-  const lines = text.split('\n').map(line => {
-    if (line.startsWith('&gt; ')) {
-      return `<blockquote>${line.slice(5)}</blockquote>`;
+  // Process line-by-line for blockquotes (> ... or >...), coalescing consecutive lines.
+  const rawLines = text.split('\n');
+  const outLines = [];
+  let quoteBuf = [];
+  const flushQuote = () => {
+    if (quoteBuf.length) {
+      outLines.push(`<blockquote>${quoteBuf.join('\n')}</blockquote>`);
+      quoteBuf = [];
     }
-    return line;
-  });
-  text = lines.join('\n');
+  };
+  for (const line of rawLines) {
+    const qm = line.match(/^&gt;[ ]?(.*)$/);
+    if (qm) {
+      quoteBuf.push(qm[1]);
+    } else {
+      flushQuote();
+      outLines.push(line);
+    }
+  }
+  flushQuote();
+  text = outLines.join('\n');
 
   // Links (http/https only).
   text = text.replace(/(https?:\/\/[^\s<]+)/g, url => {
@@ -885,6 +1644,7 @@ function renderMarkdown(raw) {
 
   // Preserve newlines outside block elements.
   text = text.replace(/\n/g, '<br>');
+  text = text.replace(/<br><blockquote>/g, '<blockquote>');
   text = text.replace(/<\/blockquote><br>/g, '</blockquote>');
   text = text.replace(/<br>(\x00CB\d+\x00)/g, '$1');
   text = text.replace(/(\x00CB\d+\x00)<br>/g, '$1');
@@ -953,21 +1713,44 @@ function renderUsersPane() {
     return;
   }
   for (const u of filtered) {
-    const color = callColor(u.call);
+    const upper = u.call.toUpperCase();
+    const color = callColor(upper);
+    const colorHex = callColorHex(upper);
+    const hasCustom = Boolean(userColorOverrides[upper]);
     const div = document.createElement('div');
     div.className = 'user-row';
     div.title = `Click to mention @${u.call}`;
     div.onclick = () => insertMention(u.call);
     div.innerHTML = `
       <div class="user-row-top">
-        <span class="user-dot" style="background:${color}"></span>
+        <input type="color" class="user-color-input" value="${esc(colorHex)}" title="Set local color for ${esc(u.call)}">
         <span class="call" style="color:${color}">${esc(u.call)}</span>
         ${u.name ? `<span class="dname">${esc(u.name)}</span>` : ''}
+        <button class="user-color-reset" type="button" title="Reset ${esc(u.call)} to default color" style="display:${hasCustom ? 'inline-block' : 'none'}">↺</button>
       </div>
       <div class="user-row-meta">
         <span>${esc(u.last_node || '')} · ${u.message_count} msg${u.message_count === 1 ? '' : 's'}</span>
         <span>${fmtRelativeTime(u.last_seen_at)}</span>
       </div>`;
+    const colorInput = div.querySelector('.user-color-input');
+    const callSpan = div.querySelector('.call');
+    const resetBtn = div.querySelector('.user-color-reset');
+    colorInput.addEventListener('click', e => e.stopPropagation());
+    colorInput.addEventListener('input', e => {
+      e.stopPropagation();
+      const hex = e.target.value;
+      callSpan.style.color = hex;
+      resetBtn.style.display = 'inline-block';
+      applyUserColor(upper, hex, false);
+    });
+    colorInput.addEventListener('change', e => {
+      e.stopPropagation();
+      applyUserColor(upper, e.target.value, true);
+    });
+    resetBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      applyUserColor(upper, null, true);
+    });
     el.appendChild(div);
   }
 }
@@ -1123,6 +1906,10 @@ function currentAuthor() {
 function syncNameInput() {
   const call = currentAuthor();
   document.getElementById('nameInput').value = displayNames[call] || '';
+  if (Object.keys(allMsgsById).length) {
+    loadThreads(false);
+    if (selectedRootId) refreshOpenThread(false);
+  }
 }
 
 async function loadInfo() {
@@ -1147,6 +1934,278 @@ function renderAuthorMeta(call) {
     (name ? `<span class="dname">${esc(name)}</span>` : '');
 }
 
+function renderEditedBadge(m) {
+  if (!m || !m.edited_at) return '';
+  return `<span class="edited-tag" title="Edited ${esc(fmtFullTime(m.edited_at))}">(edited)</span>`;
+}
+
+function startEditMsg(idStr, scope) {
+  const m = allMsgsById[idStr] || threadMsgsById[idStr];
+  if (!m) return;
+  editingMsgId = `${scope}:${idStr}`;
+  loadThreads(false);
+  if (selectedRootId) refreshOpenThread(false);
+  setTimeout(() => {
+    const ta = document.getElementById('inlineEditTextarea');
+    if (ta) {
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      autoGrow(ta);
+    }
+  }, 0);
+}
+
+function cancelEditMsg() {
+  editingMsgId = null;
+  loadThreads(false);
+  if (selectedRootId) refreshOpenThread(false);
+}
+
+async function saveEditMsg(idStr) {
+  const ta = document.getElementById('inlineEditTextarea');
+  if (!ta) return;
+  const body = ta.value.trim();
+  if (!body) return;
+  const res = await fetch('/api/control/edit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ author: currentAuthor(), target_id: idStr, body })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.error || 'Failed to edit message');
+    return;
+  }
+  editingMsgId = null;
+  await loadThreads(false);
+  if (selectedRootId) await refreshOpenThread(false);
+}
+
+function renderMessageBodyOrEditor(m, idStr, scope) {
+  if (editingMsgId === `${scope}:${idStr}`) {
+    return `<div class="inline-edit-box">
+      <textarea id="inlineEditTextarea" oninput="autoGrow(this)" onkeydown="handleInlineEditKey(event, '${esc(idStr)}')">${esc(m.body)}</textarea>
+      <div class="inline-edit-actions">
+        <button class="primary" type="button" onclick="saveEditMsg('${esc(idStr)}')">Save</button>
+        <button class="subtle" type="button" onclick="cancelEditMsg()">Cancel</button>
+        <span>Enter to save · Shift+Enter for newline · Esc to cancel</span>
+      </div>
+    </div>`;
+  }
+  return `<div class="msg-content md">${renderMarkdown(m.body)}${renderEditedBadge(m)}</div>`;
+}
+
+function handleInlineEditKey(e, idStr) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    cancelEditMsg();
+    return;
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    saveEditMsg(idStr);
+  }
+}
+
+function persistThreadSeen() {
+  try {
+    localStorage.setItem('tarpn_thread_seen', JSON.stringify(threadSeenMap));
+  } catch {}
+}
+
+function isThreadUnread(t) {
+  if (!t || !t.reply_count) return false;
+  const idStr = fmtId(t.root_id);
+  if (selectedRootId === idStr) return false;
+  const latestAt = t.last_reply_at || t.last_activity || 0;
+  if (!latestAt) return false;
+  if (t.last_reply_author && t.last_reply_author === currentAuthor()) return false;
+  return latestAt > (threadSeenMap[idStr] || 0);
+}
+
+function markThreadSeen(idStr, latestTs) {
+  if (!idStr) return;
+  const t = activeThreadsById[idStr];
+  const ts = Math.max(
+    threadSeenMap[idStr] || 0,
+    latestTs || 0,
+    (t && (t.last_reply_at || t.last_activity)) || 0
+  );
+  if (ts > 0) {
+    threadSeenMap[idStr] = ts;
+    threadSeenInitialized = true;
+    persistThreadSeen();
+  }
+  offscreenAlerts = offscreenAlerts.filter(a => a.rootId !== idStr);
+  renderThreadToast();
+  updateThreadsBadge();
+  if (!document.getElementById('threadsPane').classList.contains('hidden')) {
+    renderThreadsPane();
+  }
+}
+
+function markAllThreadsRead() {
+  for (const t of activeThreadsList) {
+    const idStr = fmtId(t.root_id);
+    const ts = t.last_reply_at || t.last_activity || 0;
+    if (ts > (threadSeenMap[idStr] || 0)) {
+      threadSeenMap[idStr] = ts;
+    }
+  }
+  threadSeenInitialized = true;
+  persistThreadSeen();
+  offscreenAlerts = [];
+  renderThreadToast();
+  updateThreadsBadge();
+  renderThreadsPane();
+  loadThreads(false);
+}
+
+function updateThreadsBadge() {
+  const unreadCount = activeThreadsList.filter(isThreadUnread).length;
+  const btn = document.getElementById('threadsToggleBtn');
+  if (unreadCount > 0) {
+    btn.innerHTML = `Threads <span class="unread-badge">${unreadCount}</span>`;
+  } else {
+    btn.textContent = activeThreadsList.length ? `Threads (${activeThreadsList.length})` : 'Threads';
+  }
+  document.getElementById('threadsPaneTitle').textContent = unreadCount > 0
+    ? `Active Threads (${unreadCount} new)`
+    : `Active Threads (${activeThreadsList.length})`;
+}
+
+async function loadActiveThreads() {
+  const list = await fetch('/api/active-threads').then(r => r.json()) || [];
+  activeThreadsList = list;
+  activeThreadsById = {};
+  for (const t of list) {
+    const idStr = fmtId(t.root_id);
+    activeThreadsById[idStr] = t;
+    if (t.title) threadTitlesById[idStr] = t.title;
+  }
+  // On first-ever browser visit, treat existing history as seen so only new replies show unread.
+  if (!threadSeenInitialized) {
+    for (const t of list) {
+      const idStr = fmtId(t.root_id);
+      threadSeenMap[idStr] = t.last_reply_at || t.last_activity || 0;
+    }
+    threadSeenInitialized = true;
+    persistThreadSeen();
+  }
+  updateThreadsBadge();
+  if (!document.getElementById('threadsPane').classList.contains('hidden')) {
+    renderThreadsPane();
+  }
+}
+
+function renderThreadsPane() {
+  const q = (document.getElementById('threadsFilterInput').value || '').trim().toLowerCase();
+  const el = document.getElementById('activeThreadsList');
+  el.innerHTML = '';
+  const filtered = activeThreadsList.filter(t => {
+    if (!q) return true;
+    const title = (t.title || '').toLowerCase();
+    const rootBody = (t.root && t.root.body || '').toLowerCase();
+    const lastBody = (t.last_reply_body || '').toLowerCase();
+    const parts = (t.participants || []).join(' ').toLowerCase();
+    return title.includes(q) || rootBody.includes(q) || lastBody.includes(q) || parts.includes(q);
+  });
+  if (!filtered.length) {
+    el.innerHTML = '<div class="empty-state" style="padding:14px">No active threads yet</div>';
+    return;
+  }
+  for (const t of filtered) {
+    const idStr = fmtId(t.root_id);
+    const unread = isThreadUnread(t);
+    const label = t.title
+      ? t.title
+      : ((t.root && t.root.body) ? t.root.body.replace(/\s+/g, ' ').slice(0, 60) : `Thread ${idStr}`);
+    const lastAuthor = t.last_reply_author || '';
+    const lastPreview = (t.last_reply_body || '').replace(/\s+/g, ' ').slice(0, 80);
+    const div = document.createElement('div');
+    div.className = 'active-thread-row' + (unread ? ' unread' : '') + (selectedRootId === idStr ? ' selected' : '');
+    div.onclick = () => openThread(idStr);
+    div.innerHTML = `
+      <div class="active-thread-top">
+        <div class="active-thread-title">
+          ${unread ? '<span class="unread-dot"></span>' : ''}
+          ${t.title ? `<span class="title-tag">${esc(t.title)}</span>` : `<span>${esc(label)}</span>`}
+        </div>
+        <span class="active-thread-time">${fmtRelativeTime(t.last_reply_at || t.last_activity)}</span>
+      </div>
+      ${lastAuthor ? `<div class="active-thread-preview"><span style="color:${callColor(lastAuthor)};font-weight:600">${esc(lastAuthor)}</span>: ${esc(lastPreview)}</div>` : ''}
+      <div class="active-thread-meta">
+        <span>💬 ${t.reply_count} repl${t.reply_count === 1 ? 'y' : 'ies'}</span>
+        <span>${esc((t.participants || []).join(', '))}</span>
+      </div>`;
+    el.appendChild(div);
+  }
+}
+
+function toggleThreadsPane() {
+  const pane = document.getElementById('threadsPane');
+  pane.classList.toggle('hidden');
+  if (!pane.classList.contains('hidden')) {
+    loadActiveThreads();
+  }
+}
+
+function isRootRowVisibleInStream(idStr) {
+  const scroller = document.getElementById('streamScroll');
+  const list = document.getElementById('threadList');
+  if (!scroller || !list) return false;
+  let row = null;
+  for (const child of list.children) {
+    if (child.dataset && child.dataset.rootId === idStr) {
+      row = child;
+      break;
+    }
+  }
+  if (!row) return false;
+  const sRect = scroller.getBoundingClientRect();
+  const rRect = row.getBoundingClientRect();
+  return rRect.bottom >= sRect.top + 12 && rRect.top <= sRect.bottom - 12;
+}
+
+function renderThreadToast() {
+  const toast = document.getElementById('threadToast');
+  const txt = document.getElementById('threadToastText');
+  const moreBtn = document.getElementById('threadToastMoreBtn');
+  if (!offscreenAlerts.length) {
+    toast.classList.remove('open');
+    return;
+  }
+  const latest = offscreenAlerts[offscreenAlerts.length - 1];
+  const t = activeThreadsById[latest.rootId];
+  const label = (t && t.title) || threadTitlesById[latest.rootId] ||
+    ((t && t.root && t.root.body) ? t.root.body.replace(/\s+/g, ' ').slice(0, 36) : latest.rootId);
+  const preview = (latest.body || '').replace(/\s+/g, ' ').slice(0, 70);
+  txt.innerHTML = `💬 <strong style="color:${callColor(latest.author)}">${esc(latest.author)}</strong> replied in <span class="title-tag">${esc(label)}</span>: ${esc(preview)}`;
+  if (offscreenAlerts.length > 1) {
+    moreBtn.textContent = `+${offscreenAlerts.length - 1} more`;
+    moreBtn.style.display = 'inline-block';
+  } else {
+    moreBtn.style.display = 'none';
+  }
+  toast.classList.add('open');
+}
+
+function openLatestToastThread() {
+  if (!offscreenAlerts.length) return;
+  const latest = offscreenAlerts[offscreenAlerts.length - 1];
+  openThread(latest.rootId);
+}
+
+function openThreadsPaneFromToast() {
+  document.getElementById('threadsPane').classList.remove('hidden');
+  loadActiveThreads();
+}
+
+function dismissThreadToast() {
+  offscreenAlerts = [];
+  renderThreadToast();
+}
+
 async function loadThreads(forceScroll = false) {
   const scroller = document.getElementById('streamScroll');
   const stick = forceScroll || isNearBottom(scroller);
@@ -1154,6 +2213,7 @@ async function loadThreads(forceScroll = false) {
     fetch('/api/threads').then(r => r.json()),
     refreshNames(),
     loadUsers(),
+    loadActiveThreads(),
   ]);
   const el = document.getElementById('threadList');
   el.innerHTML = '';
@@ -1163,20 +2223,34 @@ async function loadThreads(forceScroll = false) {
     return;
   }
 
+  let lastDay = '';
+  const me = currentAuthor();
   for (const t of threads) {
     const idStr = fmtId(t.root_id);
     if (t.title) threadTitlesById[idStr] = t.title;
     else delete threadTitlesById[idStr];
+
+    const rowTs = (t.root && t.root.created_at) ? t.root.created_at : t.last_activity;
+    const dayKey = localDayKey(rowTs);
+    if (dayKey && dayKey !== lastDay) {
+      el.appendChild(makeDayDivider(rowTs));
+      lastDay = dayKey;
+    }
+
     const row = document.createElement('div');
     row.className = 'chat-row' + (selectedRootId === idStr ? ' selected' : '');
+    row.dataset.rootId = idStr;
 
+    const unread = isThreadUnread(t);
     if (t.root) {
       allMsgsById[idStr] = t.root;
       const metaHtml = renderMetaLine(t.root, t.title);
+      const canEdit = t.root.author === me;
       let barHtml = '';
       if (t.reply_count > 0) {
         const who = (t.participants || []).join(', ');
-        barHtml = `<button class="thread-bar" onclick="openThread('${esc(idStr)}')">
+        barHtml = `<button class="thread-bar${unread ? ' unread' : ''}" onclick="openThread('${esc(idStr)}')">
+          ${unread ? '<span class="unread-dot"></span>' : ''}
           <span>💬 ${t.reply_count} repl${t.reply_count === 1 ? 'y' : 'ies'}</span>
           <span class="tmeta">${esc(who)} · last ${fmtTime(t.last_activity)}</span>
         </button>`;
@@ -1185,13 +2259,14 @@ async function loadThreads(forceScroll = false) {
         <div class="hover-actions">
           <button class="act-btn" onclick="openThread('${esc(idStr)}', true)" title="Reply in thread">💬 Reply</button>
           <button class="act-btn" onclick="openThreadAndTitle('${esc(idStr)}')" title="Set thread title">🏷️ Title</button>
+          ${canEdit ? `<button class="act-btn" onclick="startEditMsg('${esc(idStr)}', 'main')" title="Edit your message">✎ Edit</button>` : ''}
           <button class="act-btn" onclick="openRawModal('${esc(idStr)}')" title="View raw message & headers">{ } Raw</button>
         </div>
         ${metaHtml}
         <div class="row-line">
           ${renderTimestamp(t.root)}
           ${renderAuthorMeta(t.root.author)}
-          <div class="msg-content md">${renderMarkdown(t.root.body)}</div>
+          ${renderMessageBodyOrEditor(t.root, idStr, 'main')}
         </div>
         ${barHtml}`;
     } else {
@@ -1200,7 +2275,7 @@ async function loadThreads(forceScroll = false) {
           <span class="ts">${fmtTime(t.last_activity)}</span>
           <span class="dname">(pending root ${esc(idStr)})</span>
         </div>
-        <button class="thread-bar" onclick="openThread('${esc(idStr)}')">💬 ${t.reply_count} replies arrived</button>`;
+        <button class="thread-bar${unread ? ' unread' : ''}" onclick="openThread('${esc(idStr)}')">${unread ? '<span class="unread-dot"></span>' : ''}💬 ${t.reply_count} replies arrived</button>`;
     }
     el.appendChild(row);
   }
@@ -1239,13 +2314,20 @@ async function refreshOpenThread(forceScroll = false) {
 
   const all = [];
   if (data.root) all.push({ msg: data.root, isRoot: true });
-  for (const m of (data.replies || [])) all.push({ msg: m, isRoot: false });
+  let latestReplyTs = 0;
+  for (const m of (data.replies || [])) {
+    all.push({ msg: m, isRoot: false });
+    if (m.created_at > latestReplyTs) latestReplyTs = m.created_at;
+  }
+  if (latestReplyTs > 0) markThreadSeen(selectedRootId, latestReplyTs);
   for (const item of all) {
     const k = fmtId(item.msg.id);
     threadMsgsById[k] = item.msg;
     allMsgsById[k] = item.msg;
   }
 
+  let lastDay = '';
+  const me = currentAuthor();
   all.forEach((item, idx) => {
     const m = item.msg;
     const mid = fmtId(m.id);
@@ -1255,6 +2337,12 @@ async function refreshOpenThread(forceScroll = false) {
       const n = (data.replies || []).length;
       div.textContent = `${n} repl${n === 1 ? 'y' : 'ies'}`;
       list.appendChild(div);
+    }
+
+    const dayKey = localDayKey(m.created_at);
+    if (dayKey && dayKey !== lastDay) {
+      list.appendChild(makeDayDivider(m.created_at));
+      lastDay = dayKey;
     }
 
     let quoteHtml = '';
@@ -1272,9 +2360,11 @@ async function refreshOpenThread(forceScroll = false) {
     const row = document.createElement('div');
     row.className = 'chat-row';
     const metaHtml = renderMetaLine(m, '');
+    const canEdit = m.author === me;
     row.innerHTML = `
       <div class="hover-actions">
         <button class="act-btn" onclick="setReplyTo('${esc(mid)}')" title="Reply to this message">↩ Reply</button>
+        ${canEdit ? `<button class="act-btn" onclick="startEditMsg('${esc(mid)}', 'thread')" title="Edit your message">✎ Edit</button>` : ''}
         <button class="act-btn" onclick="openRawModal('${esc(mid)}')" title="View raw message & headers">{ } Raw</button>
       </div>
       ${metaHtml}
@@ -1282,7 +2372,7 @@ async function refreshOpenThread(forceScroll = false) {
       <div class="row-line">
         ${renderTimestamp(m)}
         ${renderAuthorMeta(m.author)}
-        <div class="msg-content md">${renderMarkdown(m.body)}</div>
+        ${renderMessageBodyOrEditor(m, mid, 'thread')}
       </div>`;
     list.appendChild(row);
   });
@@ -1481,10 +2571,35 @@ function connectWS() {
   const badge = document.getElementById('wsBadge');
   ws.onopen = () => { badge.textContent = 'WS live'; badge.className = 'pill ok'; };
   ws.onclose = () => { badge.textContent = 'WS offline'; badge.className = 'pill'; setTimeout(connectWS, 2000); };
-  ws.onmessage = () => {
-    loadThreads(false);
-    if (selectedRootId) refreshOpenThread(false);
+  ws.onmessage = async ev => {
+    let incomingReplies = [];
+    try {
+      const payload = JSON.parse(ev.data);
+      if (payload && payload.type === 'messages' && Array.isArray(payload.messages)) {
+        const me = currentAuthor();
+        incomingReplies = payload.messages.filter(m =>
+          m.kind === 0 && m.thread_root && m.author !== me && fmtId(m.thread_root) !== selectedRootId
+        );
+      }
+    } catch {}
+
+    if (!editingMsgId) {
+      await loadThreads(false);
+      if (selectedRootId) await refreshOpenThread(false);
+    } else {
+      await loadActiveThreads();
+    }
+    for (const r of incomingReplies) {
+      const rid = fmtId(r.thread_root);
+      if (!isRootRowVisibleInStream(rid)) {
+        offscreenAlerts = offscreenAlerts.filter(a => a.rootId !== rid);
+        offscreenAlerts.push({ rootId: rid, author: r.author, body: r.body, at: r.created_at });
+      }
+    }
+    if (incomingReplies.length) renderThreadToast();
+
     if (document.getElementById('peersDrawer').classList.contains('open')) loadPeers();
+    if (document.getElementById('rawLogModal').classList.contains('open')) loadRawLog();
   };
 }
 
@@ -1497,8 +2612,211 @@ document.getElementById('threadTitleInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); saveThreadTitle(); }
   if (e.key === 'Escape') { e.preventDefault(); cancelEditTitle(); }
 });
+// Offline categorized emoji picker (zero external dependencies)
+const EMOJI_CATS = ['All', 'Smileys', 'Hands', 'Radio', 'Weather', 'Symbols'];
+const EMOJI_DATA = [
+  // Smileys
+  ['😀', 'grinning smile happy', 'Smileys'], ['😃', 'smiley happy', 'Smileys'], ['😄', 'smile laugh happy', 'Smileys'],
+  ['😁', 'grin beam happy', 'Smileys'], ['😂', 'joy laugh lol tears', 'Smileys'], ['🤣', 'rofl laugh lol', 'Smileys'],
+  ['😊', 'blush warm smile', 'Smileys'], ['😉', 'wink', 'Smileys'], ['🙂', 'slightly smiling', 'Smileys'],
+  ['😍', 'heart eyes love', 'Smileys'], ['🤩', 'star struck excited', 'Smileys'], ['😎', 'cool sunglasses', 'Smileys'],
+  ['🤔', 'thinking hmm', 'Smileys'], ['🤨', 'raised eyebrow skeptic', 'Smileys'], ['😐', 'neutral meh', 'Smileys'],
+  ['🙄', 'eye roll', 'Smileys'], ['😮', 'open mouth wow surprised', 'Smileys'], ['🤯', 'mind blown', 'Smileys'],
+  ['😅', 'sweat smile relief', 'Smileys'], ['😬', 'grimace awkward', 'Smileys'], ['😴', 'sleeping tired zzz', 'Smileys'],
+  ['😢', 'cry sad', 'Smileys'], ['😤', 'steam frustrated', 'Smileys'], ['😡', 'angry mad', 'Smileys'],
+  ['🥳', 'party celebrate', 'Smileys'], ['🤓', 'nerd geek radio', 'Smileys'], ['🫡', 'salute roger', 'Smileys'],
+  ['🤷', 'shrug idk', 'Smileys'], ['🤦', 'facepalm oops', 'Smileys'], ['☕', 'coffee morning', 'Smileys'],
+  ['🍺', 'beer cheers', 'Smileys'], ['🍕', 'pizza food', 'Smileys'],
+  // Hands
+  ['👍', 'thumbs up yes ok good', 'Hands'], ['👎', 'thumbs down no bad', 'Hands'], ['👋', 'wave hello hi bye 73', 'Hands'],
+  ['👌', 'ok hand perfect', 'Hands'], ['✌️', 'peace victory', 'Hands'], ['🤞', 'fingers crossed luck', 'Hands'],
+  ['👏', 'clap applause bravo', 'Hands'], ['🙌', 'raising hands hooray', 'Hands'], ['🤝', 'handshake deal', 'Hands'],
+  ['🙏', 'thanks please pray', 'Hands'], ['💪', 'strong muscle', 'Hands'], ['☝️', 'point up', 'Hands'],
+  ['👀', 'eyes look watching', 'Hands'], ['🎉', 'tada party congrats', 'Hands'], ['🚀', 'rocket launch fast', 'Hands'],
+  ['🔥', 'fire hot lit', 'Hands'],
+  // Radio & Tech
+  ['📻', 'radio transceiver rig ham', 'Radio'], ['📡', 'satellite antenna dish rf', 'Radio'], ['🛰️', 'satellite space orbit', 'Radio'],
+  ['📶', 'signal bars strength rssi', 'Radio'], ['⚡', 'lightning power volt zap', 'Radio'], ['🔋', 'battery power solar', 'Radio'],
+  ['🔌', 'plug power cable', 'Radio'], ['💻', 'laptop computer terminal', 'Radio'], ['🖥️', 'desktop monitor screen', 'Radio'],
+  ['📟', 'pager packet message', 'Radio'], ['📞', 'phone call', 'Radio'], ['🎙️', 'microphone mic audio', 'Radio'],
+  ['🎧', 'headphones audio listen', 'Radio'], ['🔊', 'speaker loud audio', 'Radio'], ['🔇', 'mute quiet', 'Radio'],
+  ['🔧', 'wrench tool fix', 'Radio'], ['🛠️', 'tools build repair', 'Radio'], ['⚙️', 'gear settings config', 'Radio'],
+  ['🪛', 'screwdriver tool', 'Radio'], ['🧰', 'toolbox kit', 'Radio'], ['🧲', 'magnet', 'Radio'],
+  ['💡', 'bulb idea light', 'Radio'], ['🔦', 'flashlight torch', 'Radio'], ['🧭', 'compass bearing direction', 'Radio'],
+  ['🗺️', 'map grid location', 'Radio'], ['📍', 'pin location qth', 'Radio'], ['⏱️', 'stopwatch timer delay', 'Radio'],
+  ['📈', 'chart up graph', 'Radio'], ['📉', 'chart down graph', 'Radio'], ['🐛', 'bug debug software', 'Radio'],
+  // Weather & Outdoors
+  ['☀️', 'sun sunny clear warm', 'Weather'], ['🌤️', 'partly sunny', 'Weather'], ['⛅', 'partly cloudy', 'Weather'],
+  ['☁️', 'cloud cloudy overcast', 'Weather'], ['🌧️', 'rain wet', 'Weather'], ['⛈️', 'thunderstorm storm lightning', 'Weather'],
+  ['🌩️', 'lightning cloud storm', 'Weather'], ['❄️', 'snow cold winter', 'Weather'], ['🌬️', 'wind blowing', 'Weather'],
+  ['🌪️', 'tornado severe weather', 'Weather'], ['🌫️', 'fog mist', 'Weather'], ['🌈', 'rainbow', 'Weather'],
+  ['🌙', 'moon night evening', 'Weather'], ['⭐', 'star night', 'Weather'], ['🌊', 'wave ocean propagation', 'Weather'],
+  ['⛰️', 'mountain peak summit sota', 'Weather'], ['🌲', 'tree forest pota park', 'Weather'], ['🏕️', 'camping field day', 'Weather'],
+  // Symbols
+  ['✅', 'check yes done ok', 'Symbols'], ['❌', 'cross no error fail', 'Symbols'], ['⚠️', 'warning alert caution', 'Symbols'],
+  ['ℹ️', 'info information', 'Symbols'], ['❓', 'question help', 'Symbols'], ['❗', 'exclamation important', 'Symbols'],
+  ['🔴', 'red circle down offline', 'Symbols'], ['🟡', 'yellow circle warn', 'Symbols'], ['🟢', 'green circle up online', 'Symbols'],
+  ['🔵', 'blue circle', 'Symbols'], ['❤️', 'heart love red', 'Symbols'], ['💯', '100 hundred perfect', 'Symbols'],
+  ['7️⃣', 'seven 73', 'Symbols'], ['3️⃣', 'three 73', 'Symbols'], ['8️⃣', 'eight 88', 'Symbols'],
+  ['🏁', 'checkered flag finish', 'Symbols'], ['📌', 'pushpin pinned', 'Symbols'], ['📝', 'memo note edit', 'Symbols'],
+];
+
+let emojiTargetId = null;
+let emojiActiveCat = 'All';
+
+function initEmojiTabs() {
+  const tabsEl = document.getElementById('emojiTabs');
+  tabsEl.innerHTML = '';
+  for (const cat of EMOJI_CATS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'emoji-tab' + (cat === emojiActiveCat ? ' active' : '');
+    btn.textContent = cat;
+    btn.onclick = () => {
+      emojiActiveCat = cat;
+      initEmojiTabs();
+      renderEmojiGrid();
+    };
+    tabsEl.appendChild(btn);
+  }
+}
+
+function renderEmojiGrid() {
+  const q = (document.getElementById('emojiSearchInput').value || '').trim().toLowerCase();
+  const grid = document.getElementById('emojiGrid');
+  const label = document.getElementById('emojiHoverLabel');
+  grid.innerHTML = '';
+  const list = EMOJI_DATA.filter(([, kw, cat]) => {
+    if (q) return kw.includes(q) || cat.toLowerCase().includes(q);
+    return emojiActiveCat === 'All' || cat === emojiActiveCat;
+  });
+  if (!list.length) {
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--muted);font-size:12px;padding:16px">No matching emoji</div>';
+    return;
+  }
+  for (const [ch, kw] of list) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'emoji-item';
+    btn.textContent = ch;
+    btn.title = kw;
+    btn.onmouseenter = () => { label.textContent = kw.split(' ').slice(0, 3).join(' · '); };
+    btn.onclick = e => {
+      insertEmojiAtCursor(ch, e.shiftKey);
+    };
+    grid.appendChild(btn);
+  }
+}
+
+function insertEmojiAtCursor(ch, keepOpen) {
+  const ta = document.getElementById(emojiTargetId || 'mainBody');
+  if (!ta) return;
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, start) + ch + ta.value.slice(end);
+  const pos = start + ch.length;
+  ta.focus();
+  ta.setSelectionRange(pos, pos);
+  autoGrow(ta);
+  if (!keepOpen) closeEmojiPicker();
+}
+
+function toggleEmojiPicker(ev, targetId) {
+  ev.stopPropagation();
+  const pop = document.getElementById('emojiPicker');
+  if (pop.classList.contains('open') && emojiTargetId === targetId) {
+    closeEmojiPicker();
+    return;
+  }
+  emojiTargetId = targetId;
+  document.getElementById('emojiSearchInput').value = '';
+  initEmojiTabs();
+  renderEmojiGrid();
+  pop.classList.add('open');
+
+  const btnRect = ev.currentTarget.getBoundingClientRect();
+  const popRect = pop.getBoundingClientRect();
+  let left = btnRect.right - popRect.width;
+  if (left < 8) left = 8;
+  if (left + popRect.width > window.innerWidth - 8) left = window.innerWidth - popRect.width - 8;
+  let top = btnRect.top - popRect.height - 6;
+  if (top < 8) top = btnRect.bottom + 6;
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+  document.getElementById('emojiSearchInput').focus();
+}
+
+function closeEmojiPicker() {
+  const pop = document.getElementById('emojiPicker');
+  if (pop) pop.classList.remove('open');
+}
+
+document.addEventListener('click', e => {
+  const pop = document.getElementById('emojiPicker');
+  if (pop && pop.classList.contains('open') && !pop.contains(e.target) && !e.target.closest('.emoji-btn')) {
+    closeEmojiPicker();
+  }
+});
+
+// Resizable side panes (Thread & Users), persisted in localStorage.
+function initResizablePane(paneId, handleId, storageKey, minW, maxRatio) {
+  const pane = document.getElementById(paneId);
+  const handle = document.getElementById(handleId);
+  if (!pane || !handle) return;
+
+  const saved = Number(localStorage.getItem(storageKey));
+  if (!Number.isNaN(saved) && saved >= minW) {
+    pane.style.width = Math.min(saved, Math.floor(window.innerWidth * maxRatio)) + 'px';
+  }
+
+  let startX = 0;
+  let startW = 0;
+  const onMove = e => {
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const maxW = Math.max(minW, Math.floor(window.innerWidth * maxRatio));
+    const nextW = Math.max(minW, Math.min(maxW, Math.round(startW + (startX - clientX))));
+    pane.style.width = nextW + 'px';
+  };
+  const onUp = () => {
+    handle.classList.remove('dragging');
+    document.body.classList.remove('resizing-col');
+    document.removeEventListener('mousemove', onMove);
+    document.removeEventListener('mouseup', onUp);
+    document.removeEventListener('touchmove', onMove);
+    document.removeEventListener('touchend', onUp);
+    try { localStorage.setItem(storageKey, String(Math.round(pane.getBoundingClientRect().width))); } catch {}
+  };
+  const onDown = e => {
+    e.preventDefault();
+    startX = e.touches ? e.touches[0].clientX : e.clientX;
+    startW = pane.getBoundingClientRect().width;
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing-col');
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onUp);
+  };
+  handle.addEventListener('mousedown', onDown);
+  handle.addEventListener('touchstart', onDown, { passive: false });
+}
+
+initResizablePane('threadPane', 'threadResizeHandle', 'tarpn_thread_width', 260, 0.72);
+initResizablePane('threadsPane', 'threadsResizeHandle', 'tarpn_threads_width', 220, 0.55);
+initResizablePane('usersPane', 'usersResizeHandle', 'tarpn_users_width', 180, 0.48);
+
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closeRawModal();
+  if (e.key === 'Escape') {
+    if (document.getElementById('rawModal').classList.contains('open')) {
+      closeRawModal();
+    } else if (document.getElementById('rawLogModal').classList.contains('open')) {
+      closeRawLogModal();
+    } else if (document.getElementById('helpModal').classList.contains('open')) {
+      closeHelpModal();
+    } else {
+      closeEmojiPicker();
+    }
+  }
 });
 document.getElementById('delayThreshInput').value = delayThresholdSec;
 

@@ -58,15 +58,18 @@ type UserInfo struct {
 	MessageCount int    `json:"message_count"`
 }
 
-// ThreadSummary is returned for the main chat-forward stream view.
+// ThreadSummary is returned for the main chat-forward stream view and active threads list.
 type ThreadSummary struct {
-	Root         *model.Message `json:"root,omitempty"`
-	RootID       model.MsgID    `json:"root_id"`
-	Title        string         `json:"title,omitempty"`
-	Orphan       bool           `json:"orphan,omitempty"`
-	ReplyCount   int            `json:"reply_count"`
-	LastActivity int64          `json:"last_activity"`
-	Participants []string       `json:"participants"`
+	Root            *model.Message `json:"root,omitempty"`
+	RootID          model.MsgID    `json:"root_id"`
+	Title           string         `json:"title,omitempty"`
+	Orphan          bool           `json:"orphan,omitempty"`
+	ReplyCount      int            `json:"reply_count"`
+	LastActivity    int64          `json:"last_activity"`
+	LastReplyAt     int64          `json:"last_reply_at,omitempty"`
+	LastReplyAuthor string         `json:"last_reply_author,omitempty"`
+	LastReplyBody   string         `json:"last_reply_body,omitempty"`
+	Participants    []string       `json:"participants"`
 }
 
 // Store persists messages, range-set watermarks, and peer states in SQLite (WAL).
@@ -944,7 +947,7 @@ func (s *Store) ListUsers(extraCall string) ([]UserInfo, error) {
 
 	rows, err := s.db.Query(`SELECT author, origin_node, created_at, kind
 		FROM messages
-		WHERE kind IN (0, 1, 2)
+		WHERE kind IN (0, 1, 2, 4)
 		ORDER BY created_at ASC, origin_node ASC, epoch ASC, seq ASC`)
 	if err != nil {
 		return nil, err
@@ -1068,6 +1071,55 @@ func (s *Store) threadTitlesLocked() (map[model.MsgID]string, error) {
 	return titles, rows.Err()
 }
 
+type editKey struct {
+	Target model.MsgID
+	Author string
+}
+
+type editRecord struct {
+	Body      string
+	CreatedAt int64
+}
+
+func (s *Store) messageEditsLocked() (map[editKey]editRecord, error) {
+	rows, err := s.db.Query(`SELECT reply_to_node, reply_to_epoch, reply_to_seq, author, body, created_at
+		FROM messages
+		WHERE kind = ? AND reply_to_node IS NOT NULL
+		ORDER BY created_at ASC, origin_node ASC, epoch ASC, seq ASC`, model.KindEditMessage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	edits := make(map[editKey]editRecord)
+	for rows.Next() {
+		var node, author, body string
+		var ep, seq int
+		var createdAt int64
+		if err := rows.Scan(&node, &ep, &seq, &author, &body, &createdAt); err != nil {
+			return nil, err
+		}
+		key := editKey{
+			Target: model.MsgID{Node: node, Epoch: uint16(ep), Seq: uint32(seq)},
+			Author: model.NormalizeCall(author),
+		}
+		edits[key] = editRecord{Body: body, CreatedAt: createdAt}
+	}
+	return edits, rows.Err()
+}
+
+func applyMessageEdit(m *model.Message, edits map[editKey]editRecord) {
+	if m == nil || m.Kind != model.KindChat {
+		return
+	}
+	rec, ok := edits[editKey{Target: m.ID, Author: model.NormalizeCall(m.Author)}]
+	if !ok {
+		return
+	}
+	m.OriginalBody = m.Body
+	m.Body = rec.Body
+	m.EditedAt = rec.CreatedAt
+}
+
 // ListThreads returns top-level messages (plus placeholder entries for out-of-order orphan replies)
 // in chronological chat order (oldest first, newest at the bottom).
 func (s *Store) ListThreads(limit int) ([]ThreadSummary, error) {
@@ -1077,7 +1129,67 @@ func (s *Store) ListThreads(limit int) ([]ThreadSummary, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	out, err := s.collectThreadsLocked()
+	if err != nil {
+		return nil, err
+	}
+	// Chat-forward order: chronological by root creation time (oldest top, newest bottom).
+	sortTS := func(ts ThreadSummary) int64 {
+		if ts.Root != nil {
+			return ts.Root.CreatedAt
+		}
+		return ts.LastActivity
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ti, tj := sortTS(out[i]), sortTS(out[j])
+		if ti != tj {
+			return ti < tj
+		}
+		return out[i].RootID.String() < out[j].RootID.String()
+	})
+	if len(out) > limit {
+		// Keep the most recent `limit` messages at the bottom.
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// ListActiveThreads returns threads that have at least one reply, ordered newest activity first.
+func (s *Store) ListActiveThreads(limit int) ([]ThreadSummary, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	all, err := s.collectThreadsLocked()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ThreadSummary, 0, len(all))
+	for _, ts := range all {
+		if ts.ReplyCount > 0 {
+			out = append(out, ts)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LastActivity != out[j].LastActivity {
+			return out[i].LastActivity > out[j].LastActivity
+		}
+		return out[i].RootID.String() > out[j].RootID.String()
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *Store) collectThreadsLocked() ([]ThreadSummary, error) {
 	titles, err := s.threadTitlesLocked()
+	if err != nil {
+		return nil, err
+	}
+	edits, err := s.messageEditsLocked()
 	if err != nil {
 		return nil, err
 	}
@@ -1115,6 +1227,7 @@ func (s *Store) ListThreads(limit int) ([]ThreadSummary, error) {
 		if m.ThreadRoot == nil {
 			ts := ensure(m.ID)
 			cp := m
+			applyMessageEdit(&cp, edits)
 			ts.Root = &cp
 			ts.Orphan = false
 			if m.CreatedAt > ts.LastActivity {
@@ -1123,9 +1236,15 @@ func (s *Store) ListThreads(limit int) ([]ThreadSummary, error) {
 			partSet[m.ID][m.Author] = struct{}{}
 		} else {
 			ts := ensure(*m.ThreadRoot)
+			applyMessageEdit(&m, edits)
 			ts.ReplyCount++
 			if m.CreatedAt > ts.LastActivity {
 				ts.LastActivity = m.CreatedAt
+			}
+			if m.CreatedAt >= ts.LastReplyAt {
+				ts.LastReplyAt = m.CreatedAt
+				ts.LastReplyAuthor = m.Author
+				ts.LastReplyBody = m.Body
 			}
 			partSet[*m.ThreadRoot][m.Author] = struct{}{}
 		}
@@ -1149,24 +1268,6 @@ func (s *Store) ListThreads(limit int) ([]ThreadSummary, error) {
 		ts.Participants = parts
 		out = append(out, *ts)
 	}
-	// Chat-forward order: chronological by root creation time (oldest top, newest bottom).
-	sortTS := func(ts ThreadSummary) int64 {
-		if ts.Root != nil {
-			return ts.Root.CreatedAt
-		}
-		return ts.LastActivity
-	}
-	sort.Slice(out, func(i, j int) bool {
-		ti, tj := sortTS(out[i]), sortTS(out[j])
-		if ti != tj {
-			return ti < tj
-		}
-		return out[i].RootID.String() < out[j].RootID.String()
-	})
-	if len(out) > limit {
-		// Keep the most recent `limit` messages at the bottom.
-		out = out[len(out)-limit:]
-	}
 	return out, nil
 }
 
@@ -1183,6 +1284,11 @@ func (s *Store) GetThread(rootID model.MsgID) (*model.Message, string, []model.M
 	if err != nil {
 		return nil, "", nil, err
 	}
+	edits, err := s.messageEditsLocked()
+	if err != nil {
+		return nil, "", nil, err
+	}
+	applyMessageEdit(root, edits)
 	var effTitle string
 	if tOverride, ok := titles[rootID]; ok {
 		effTitle = tOverride
@@ -1209,9 +1315,49 @@ func (s *Store) GetThread(rootID model.MsgID) (*model.Message, string, []model.M
 		if err != nil {
 			return nil, "", nil, err
 		}
+		applyMessageEdit(&m, edits)
 		replies = append(replies, m)
 	}
 	return root, effTitle, replies, rows.Err()
+}
+
+// ListRawMessages returns stored messages verbatim (all kinds including control and unknown kinds)
+// ordered newest-received first, along with total stored message count.
+func (s *Store) ListRawMessages(limit int) ([]model.Message, int, error) {
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	rows, err := s.db.Query(`SELECT origin_node, epoch, seq, author, created_at, received_at,
+		thread_root_node, thread_root_epoch, thread_root_seq,
+		reply_to_node, reply_to_epoch, reply_to_seq,
+		subject, kind, body, ext_blob
+		FROM messages
+		ORDER BY received_at DESC, created_at DESC, origin_node ASC, epoch ASC, seq DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []model.Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, m)
+	}
+	return out, total, rows.Err()
 }
 
 // GetAllMessages returns every stored message (including unknown kinds) ordered canonically.

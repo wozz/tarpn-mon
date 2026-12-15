@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -67,10 +68,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/names", s.handleNames)
 	mux.HandleFunc("/api/users", s.handleUsers)
 	mux.HandleFunc("/api/threads", s.handleThreads)
+	mux.HandleFunc("/api/active-threads", s.handleActiveThreads)
 	mux.HandleFunc("/api/threads/", s.handleThreadDetail)
 	mux.HandleFunc("/api/messages", s.handleMessages)
+	mux.HandleFunc("/api/raw", s.handleRawLog)
 	mux.HandleFunc("/api/control/name", s.handleSetName)
 	mux.HandleFunc("/api/control/thread-title", s.handleSetThreadTitle)
+	mux.HandleFunc("/api/control/edit", s.handleEditMessage)
 	mux.HandleFunc("/api/sync", s.handleTriggerSync)
 	mux.HandleFunc("/ws", s.handleWS)
 
@@ -229,6 +233,18 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, threads)
 }
 
+func (s *Server) handleActiveThreads(w http.ResponseWriter, r *http.Request) {
+	threads, err := s.store.ListActiveThreads(100)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if threads == nil {
+		threads = []store.ThreadSummary{}
+	}
+	writeJSON(w, http.StatusOK, threads)
+}
+
 func (s *Server) handleThreadDetail(w http.ResponseWriter, r *http.Request) {
 	rawID := strings.TrimPrefix(r.URL.Path, "/api/threads/")
 	id, err := model.ParseMsgID(rawID)
@@ -308,6 +324,85 @@ func (s *Server) handleSetThreadTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, msg)
+}
+
+func (s *Server) handleEditMessage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Author   string `json:"author"`
+		TargetID string `json:"target_id"`
+		Body     string `json:"body"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	author := model.NormalizeCall(req.Author)
+	if author == "" {
+		author = s.defaultAuthor
+	}
+	targetID, err := model.ParseMsgID(req.TargetID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid target_id: "+err.Error())
+		return
+	}
+	orig, err := s.store.GetMessage(targetID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if orig == nil {
+		writeErr(w, http.StatusNotFound, "target message not found")
+		return
+	}
+	if orig.Kind != model.KindChat {
+		writeErr(w, http.StatusBadRequest, "only chat messages can be edited")
+		return
+	}
+	if model.NormalizeCall(orig.Author) != author {
+		writeErr(w, http.StatusForbidden, "only the original author can edit this message")
+		return
+	}
+	rootRef := orig.ThreadRoot
+	if rootRef == nil {
+		cp := targetID
+		rootRef = &cp
+	}
+	msg, err := s.syncer.PostLocalMessage(author, req.Body, "", rootRef, &targetID, model.KindEditMessage, nil)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, msg)
+}
+
+func (s *Server) handleRawLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	limit := 300
+	if q := r.URL.Query().Get("limit"); q != "" {
+		if n, err := strconv.Atoi(q); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	msgs, total, err := s.store.ListRawMessages(limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if msgs == nil {
+		msgs = []model.Message{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":    total,
+		"limit":    limit,
+		"messages": msgs,
+	})
 }
 
 type postMessageReq struct {
