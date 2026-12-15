@@ -408,7 +408,8 @@
     line-height: 1.45;
     transition: background 0.1s;
   }
-  .chat-row:hover { background: var(--hover); }
+  .chat-row:hover,
+  .chat-row:focus-within { background: var(--hover); z-index: 6; }
   .chat-row.selected { background: var(--selected); }
 
   .row-line {
@@ -982,7 +983,7 @@
   </div>
   <div class="controls">
     <span class="field-lbl">Call:</span>
-    <input id="authorInput" style="width:104px;text-transform:uppercase" placeholder="CALL" onchange="syncNameInput()">
+    <input id="authorInput" style="width:104px;text-transform:uppercase" placeholder="CALL" onchange="onAuthorChange()">
     <span class="field-lbl">Name:</span>
     <input id="nameInput" style="width:110px" maxlength="32" placeholder="Display name">
     <button onclick="saveDisplayName()" title="Broadcast display name control message">Set</button>
@@ -1906,6 +1907,9 @@ function currentAuthor() {
 function syncNameInput() {
   const call = currentAuthor();
   document.getElementById('nameInput').value = displayNames[call] || '';
+}
+function onAuthorChange() {
+  syncNameInput();
   if (Object.keys(allMsgsById).length) {
     loadThreads(false);
     if (selectedRootId) refreshOpenThread(false);
