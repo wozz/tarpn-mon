@@ -11,13 +11,16 @@ run install -d -m 0755 "${mod}/bin"
 install_release_binary tarpn-threads "${mod}/bin/tarpn-threads"
 run install -d -m 0755 -o "$user" -g "$group" "$state"
 
-# Enable THREADS_ADVERTISE=true and ensure `tchat` is in NODE_COMMANDS so LinBPQ
+# Enable THREADS_ADVERTISE=true (if unset) and ensure `tchat` is in NODE_COMMANDS so LinBPQ
 # exposes APPLICATION 12 on CMDPORT 63002 (and advertises <base>-5 in NODES).
 if [ -f "$TARPN_NODE_CONF" ]; then
+    needs_apply=false
+
     cur_adv="$(conf_get "$TARPN_NODE_CONF" THREADS_ADVERTISE "")"
-    if [ -z "$cur_adv" ] || [ "$cur_adv" = "false" ]; then
+    if [ -z "$cur_adv" ]; then
         conf_set "$TARPN_NODE_CONF" THREADS_ADVERTISE true
         log_info "Set THREADS_ADVERTISE=true in ${TARPN_NODE_CONF}"
+        needs_apply=true
     fi
 
     cur_cmds="$(conf_get "$TARPN_NODE_CONF" NODE_COMMANDS "")"
@@ -30,9 +33,19 @@ if [ -f "$TARPN_NODE_CONF" ]; then
                 conf_set "$TARPN_NODE_CONF" NODE_COMMANDS "${cur_cmds},tchat"
             fi
             log_info "Added tchat to NODE_COMMANDS in ${TARPN_NODE_CONF}"
+            needs_apply=true
             ;;
     esac
-    log_warn "run 'sudo tarpnctl apply' to activate APPLICATION 12 (TCHAT / -5) in bpq32.cfg"
+
+    bpq_home="$(conf_get "$TARPN_CONF" BPQ_HOME /var/lib/tarpn/bpq)"
+    bpq_cfg="${bpq_home}/bpq32.cfg"
+    if [ ! -f "$bpq_cfg" ] || ! grep -q '^APPLICATION 12,TCHAT,' "$bpq_cfg" 2>/dev/null; then
+        needs_apply=true
+    fi
+
+    if [ "$needs_apply" = true ]; then
+        log_warn "run 'sudo tarpnctl apply' to activate APPLICATION 12 (TCHAT / -5) in bpq32.cfg"
+    fi
 fi
 
 # Generate /etc/tarpn/tarpn-threads.json if missing.

@@ -605,6 +605,12 @@ upload_to_s3() {
     else
         log_info "Updating 'latest' pointer..."
         aws s3 sync "$s3_path/" "s3://$S3_BUCKET/latest/"
+        if [ "$BUILD_THREADS" = true ] && [ -f "$TARPN_THREADS_DIR/deploy/install-threads-root.sh" ]; then
+            log_info "Uploading root /install-threads.sh bootstrapper..."
+            aws s3 cp "$TARPN_THREADS_DIR/deploy/install-threads-root.sh" "s3://$S3_BUCKET/install-threads.sh" \
+                --content-type "text/plain; charset=utf-8" \
+                --cache-control "max-age=300"
+        fi
     fi
 
     log_info "Upload complete!"
