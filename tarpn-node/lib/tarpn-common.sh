@@ -259,8 +259,41 @@ stage_tree() {
         # a fresh inode, so a tarpnctl that is running out of this directory
         # keeps reading the copy it started with instead of being rewritten
         # underneath itself.
-        rm -rf "${TARPN_PREFIX:?}/${d}"
-        cp -R "${src}/${d}" "${TARPN_PREFIX}/${d}"
+        if [ "$d" = "modules" ] && [ -d "${TARPN_PREFIX}/modules" ]; then
+            # Preserve fetched binaries installed under modules/<mod>/bin/ that
+            # are not part of the source tree (e.g. tarpn-npa, tarpn-mon,
+            # tarpn-chat, tarpn-threads, send-routes-via-cq, linktest, qttermtcp)
+            # so a targeted `tarpnctl update <module>` never wipes other modules.
+            local bin_backup mod_dir mod_name bin_file base
+            bin_backup="$(mktemp -d)"
+            for mod_dir in "${TARPN_PREFIX}/modules"/*; do
+                [ -d "${mod_dir}/bin" ] || continue
+                mod_name="$(basename "$mod_dir")"
+                for bin_file in "${mod_dir}/bin"/*; do
+                    [ -e "$bin_file" ] || continue
+                    base="$(basename "$bin_file")"
+                    if [ ! -e "${src}/modules/${mod_name}/bin/${base}" ]; then
+                        mkdir -p "${bin_backup}/${mod_name}"
+                        cp -a "$bin_file" "${bin_backup}/${mod_name}/${base}"
+                    fi
+                done
+            done
+
+            rm -rf "${TARPN_PREFIX:?}/${d}"
+            cp -R "${src}/${d}" "${TARPN_PREFIX}/${d}"
+
+            for mod_dir in "${bin_backup}"/*; do
+                [ -d "$mod_dir" ] || continue
+                mod_name="$(basename "$mod_dir")"
+                [ -d "${TARPN_PREFIX}/modules/${mod_name}" ] || continue
+                mkdir -p "${TARPN_PREFIX}/modules/${mod_name}/bin"
+                cp -a "${mod_dir}"/* "${TARPN_PREFIX}/modules/${mod_name}/bin/"
+            done
+            rm -rf "$bin_backup"
+        else
+            rm -rf "${TARPN_PREFIX:?}/${d}"
+            cp -R "${src}/${d}" "${TARPN_PREFIX}/${d}"
+        fi
     done
 
     if [ "$TARPN_DRY_RUN" != true ]; then
