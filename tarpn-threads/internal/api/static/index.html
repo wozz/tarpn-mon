@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>TARPN Threads</title>
 <style>
   :root {
@@ -972,14 +972,433 @@
     gap: 6px;
     flex-shrink: 0;
   }
+
+  /* Mobile-only elements are completely hidden on desktop (> 768px) */
+  .mobile-only { display: none; }
+  .mobile-tabbar { display: none; }
+  .mobile-settings-pane { display: none; }
+  .mobile-thread-back { display: none; }
+
+  @media (max-width: 768px) {
+    body {
+      height: 100vh;
+      height: 100dvh;
+    }
+    header {
+      padding: 8px 12px;
+      gap: 8px;
+      flex-wrap: nowrap;
+    }
+    header .controls {
+      display: none !important;
+    }
+    .brand {
+      min-width: 0;
+      flex: 1;
+      font-size: 14px;
+      gap: 6px;
+    }
+    .brand > span:first-child {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mobile-only {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .peers-drawer,
+    .peers-drawer.open {
+      display: none !important;
+    }
+    .resize-handle {
+      display: none !important;
+    }
+
+    /* Full-screen tab switching inside main */
+    main {
+      position: relative;
+      overflow: hidden;
+    }
+    main > .stream,
+    main > .threads-pane,
+    main > .users-pane,
+    main > .mobile-settings-pane {
+      display: none !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      flex: 1 1 auto;
+      border-left: none;
+    }
+    body[data-mobile-tab="chat"] main > .stream {
+      display: flex !important;
+    }
+    body[data-mobile-tab="threads"] main > .threads-pane {
+      display: flex !important;
+    }
+    body[data-mobile-tab="users"] main > .users-pane {
+      display: flex !important;
+    }
+    body[data-mobile-tab="settings"] main > .mobile-settings-pane {
+      display: flex !important;
+      flex-direction: column;
+      background: var(--bg);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 12px;
+      gap: 12px;
+    }
+
+    /* Hide redundant desktop close X on full-screen Threads & Users tabs */
+    .threads-pane .desktop-close-btn,
+    .users-pane .desktop-close-btn {
+      display: none;
+    }
+
+    /* Full-screen Thread overlay on mobile */
+    .thread-pane:not(.hidden) {
+      position: fixed !important;
+      inset: 0;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      height: 100vh;
+      height: 100dvh;
+      z-index: 40;
+      border-left: none;
+      display: flex !important;
+    }
+    .thread-pane .mobile-thread-back {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      background: transparent;
+      border: 1px solid transparent;
+      flex-shrink: 0;
+    }
+    .thread-pane .desktop-thread-close {
+      display: none;
+    }
+    .thread-pane .composer {
+      padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    }
+
+    /* Bottom tab navigation bar */
+    .mobile-tabbar {
+      display: flex;
+      align-items: stretch;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      flex-shrink: 0;
+      z-index: 35;
+    }
+    .mobile-tab {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      padding: 7px 4px 6px;
+      background: transparent;
+      border: none;
+      border-top: 2px solid transparent;
+      border-radius: 0;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      position: relative;
+      min-height: 50px;
+    }
+    .mobile-tab:hover {
+      background: transparent;
+    }
+    .mobile-tab .mtab-icon {
+      font-size: 17px;
+      line-height: 1.1;
+      position: relative;
+    }
+    .mobile-tab.active {
+      color: var(--accent);
+      border-top-color: var(--accent);
+      background: rgba(56, 189, 248, 0.06);
+    }
+    .mobile-tab .mtab-badge {
+      position: absolute;
+      top: -4px;
+      right: -12px;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #0b1118;
+      font-size: 10px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+    }
+    .mobile-tab .mtab-badge.show {
+      display: inline-flex;
+    }
+
+    /* Mobile chat rows: full-width message text & tap-to-reveal inline actions */
+    .chat-row {
+      padding: 7px 12px;
+      display: flex;
+      flex-direction: column;
+    }
+    .row-line {
+      flex-wrap: wrap;
+      row-gap: 2px;
+      column-gap: 6px;
+    }
+    .msg-content {
+      flex-basis: 100%;
+    }
+    .meta-line,
+    .thread-bar,
+    .quote {
+      margin-left: 0;
+    }
+    .thread-bar {
+      align-self: flex-start;
+    }
+    .day-divider {
+      margin: 10px 12px 6px;
+    }
+
+    /* On touch devices, replace hover overlay with clean inline action bar below the message on tap */
+    .chat-row:hover .hover-actions,
+    .chat-row:focus-within .hover-actions {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .hover-actions {
+      position: static;
+      order: 10;
+      display: none;
+      margin: 6px 0 2px;
+      padding: 4px;
+      gap: 4px;
+      flex-wrap: wrap;
+      box-shadow: none;
+      background: var(--panel2);
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .chat-row.mobile-actions-open {
+      background: var(--hover);
+    }
+    .chat-row.mobile-actions-open .hover-actions {
+      display: flex;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .act-btn {
+      padding: 5px 9px;
+      font-size: 12.5px;
+      min-height: 30px;
+    }
+
+    /* Prevent iOS Safari input auto-zoom & give comfortable touch targets */
+    input, textarea, select {
+      font-size: 16px;
+    }
+    .composer {
+      padding: 8px 10px;
+    }
+    .composer-row {
+      gap: 6px;
+    }
+    .composer textarea {
+      min-height: 40px;
+      padding: 8px 10px;
+    }
+    .composer .primary {
+      padding: 8px 12px;
+      font-size: 14px;
+      min-height: 40px;
+    }
+    .emoji-btn {
+      min-height: 40px;
+      padding: 6px 9px;
+    }
+    .mention-menu {
+      left: 8px;
+      right: 8px;
+    }
+
+    /* Thread toast wraps cleanly on narrow screens */
+    .thread-toast {
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      gap: 6px;
+    }
+    .thread-toast-text {
+      white-space: normal;
+      font-size: 12.5px;
+    }
+
+    /* Full-screen modals on mobile */
+    .modal-backdrop {
+      padding: 0;
+    }
+    .modal,
+    .modal.wide {
+      width: 100%;
+      max-width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      max-height: 100dvh;
+      border-radius: 0;
+      border: none;
+    }
+    .modal-head {
+      padding: 12px 14px;
+    }
+    .modal-body {
+      padding: 12px;
+      padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    }
+    .rawlog-table-wrap {
+      max-height: none;
+      flex: 1;
+    }
+    .hdr-table td.k {
+      width: 115px;
+    }
+    .emoji-popover {
+      left: 8px !important;
+      right: 8px !important;
+      width: auto !important;
+      max-width: none !important;
+    }
+    .emoji-grid {
+      grid-template-columns: repeat(7, 1fr);
+    }
+
+    /* Mobile Settings page cards */
+    .mset-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .mset-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mset-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mset-field label {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .mset-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .mset-row input {
+      flex: 1;
+      min-width: 0;
+    }
+    .mset-btn-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .mset-card button {
+      min-height: 38px;
+      padding: 8px 12px;
+      font-size: 13px;
+    }
+    .mpeer-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mpeer-card {
+      background: var(--panel2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    .mpeer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .mpeer-call {
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .mpeer-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .mpeer-err {
+      color: var(--amber);
+      font-size: 11.5px;
+      word-break: break-word;
+    }
+    .mset-saved-note {
+      font-size: 12px;
+      color: var(--green);
+      display: none;
+    }
+    .mset-saved-note.show {
+      display: inline;
+    }
+  }
 </style>
 </head>
-<body>
+<body data-mobile-tab="chat">
 <header>
   <div class="brand">
     <span>TARPN Threads</span>
     <span id="nodeBadge" class="pill">...</span>
     <span id="wsBadge" class="pill">WS</span>
+  </div>
+  <div class="mobile-only">
+    <button type="button" onclick="triggerSync()" title="Sync peers now">↻ Sync</button>
   </div>
   <div class="controls">
     <span class="field-lbl">Call:</span>
@@ -1050,6 +1469,7 @@
   <aside id="threadPane" class="thread-pane hidden">
     <div id="threadResizeHandle" class="resize-handle" title="Drag to resize thread pane"></div>
     <div class="thread-header">
+      <button type="button" class="mobile-thread-back" onclick="closeThread()" title="Back">← Back</button>
       <div class="thread-title-wrap" id="threadTitleDisplay">
         <span id="threadTitleText" class="thread-title-text">Thread</span>
         <button class="subtle" onclick="startEditTitle()" title="Set or rename thread title">✎ Title</button>
@@ -1059,7 +1479,7 @@
         <button class="primary" onclick="saveThreadTitle()">Save</button>
         <button class="subtle" onclick="cancelEditTitle()">✕</button>
       </div>
-      <button class="subtle" onclick="closeThread()" title="Close thread">✕</button>
+      <button class="subtle desktop-thread-close" onclick="closeThread()" title="Close thread">✕</button>
     </div>
     <div id="threadScroll" class="scroll-wrap">
       <div id="replyList" class="msg-list"></div>
@@ -1084,7 +1504,7 @@
       <strong id="threadsPaneTitle">Active Threads</strong>
       <div style="display:flex;align-items:center;gap:4px">
         <button class="subtle" onclick="markAllThreadsRead()" title="Mark all threads as read">Mark read</button>
-        <button class="subtle" onclick="toggleThreadsPane()" title="Close threads list">✕</button>
+        <button class="subtle desktop-close-btn" onclick="toggleThreadsPane()" title="Close threads list">✕</button>
       </div>
     </div>
     <div class="users-filter">
@@ -1097,15 +1517,92 @@
     <div id="usersResizeHandle" class="resize-handle" title="Drag to resize users pane"></div>
     <div class="users-header">
       <strong id="usersPaneTitle">Users</strong>
-      <button class="subtle" onclick="toggleUsers()" title="Close user list">✕</button>
+      <button class="subtle desktop-close-btn" onclick="toggleUsers()" title="Close user list">✕</button>
     </div>
     <div class="users-filter">
       <input id="usersFilterInput" placeholder="Filter callsign or name..." oninput="renderUsersPane()">
     </div>
-    <div class="users-hint">Click row to @mention · Click dot to set local color</div>
+    <div class="users-hint">Tap row to @mention · Tap dot to set local color</div>
     <div id="usersList" class="users-list"></div>
   </aside>
+
+  <section id="mobileSettingsPane" class="mobile-settings-pane" aria-label="Settings and RF Peers">
+    <div class="mset-card">
+      <div class="mset-title">
+        <span>Operator Identity</span>
+        <span id="mNameSavedNote" class="mset-saved-note">Saved ✓</span>
+      </div>
+      <div class="mset-field">
+        <label for="mAuthorInput">Callsign / Handle</label>
+        <input id="mAuthorInput" style="text-transform:uppercase" placeholder="CALL" onchange="onMobileAuthorChange()">
+      </div>
+      <div class="mset-field">
+        <label for="mNameInput">Display Name (broadcasts to peers)</label>
+        <div class="mset-row">
+          <input id="mNameInput" maxlength="32" placeholder="Display name">
+          <button type="button" class="primary" onclick="saveMobileDisplayName()">Set</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="mset-card">
+      <div class="mset-title">
+        <span>RF Sync &amp; Peers</span>
+        <span id="mRoutingModeBadge" class="pill">...</span>
+      </div>
+      <div id="mStaticModeHint" style="font-size:12px;color:var(--muted);display:none">Static routing — edit config.json to change peers</div>
+      <div class="mset-btn-grid">
+        <button type="button" class="primary" onclick="triggerSync()">↻ Sync Now</button>
+        <button type="button" id="mRefreshTopoBtn" onclick="refreshTopologyUI()">Refresh Topology</button>
+        <button type="button" id="mScanNeighborsBtn" onclick="scanNeighborsUI()">Scan Neighbors</button>
+        <button type="button" onclick="loadPeers()">Reload Status</button>
+      </div>
+      <div id="mAutoPeerControls" class="mset-field" style="display:none">
+        <label for="mAddPeerInput">Add Seed / Manual Peer</label>
+        <div class="mset-row">
+          <input id="mAddPeerInput" list="linbpqNodesList" style="text-transform:uppercase" placeholder="Add peer call...">
+          <button type="button" onclick="addMobilePeerFromUI()">+ Add</button>
+        </div>
+      </div>
+      <div id="mPeersList" class="mpeer-list"></div>
+    </div>
+
+    <div class="mset-card">
+      <div class="mset-title"><span>Display Preferences</span></div>
+      <div class="mset-field">
+        <label for="mDelayThreshInput">Show "delayed by" badge after (seconds)</label>
+        <input id="mDelayThreshInput" type="number" min="0" step="10" onchange="updateMobileDelayThreshold()">
+      </div>
+    </div>
+
+    <div class="mset-card">
+      <div class="mset-title"><span>Diagnostics &amp; Help</span></div>
+      <div class="mset-btn-grid">
+        <button type="button" onclick="openRawLogModal()">{ } Raw Log</button>
+        <button type="button" onclick="openHelpModal()">? Help &amp; Guide</button>
+      </div>
+    </div>
+  </section>
 </main>
+
+<nav id="mobileTabBar" class="mobile-tabbar" aria-label="Navigation">
+  <button type="button" class="mobile-tab active" data-tab="chat" onclick="setMobileTab('chat')">
+    <span class="mtab-icon">💬</span>
+    <span>Chat</span>
+  </button>
+  <button type="button" class="mobile-tab" data-tab="threads" onclick="setMobileTab('threads')">
+    <span class="mtab-icon">🧵<span id="mThreadsBadge" class="mtab-badge"></span></span>
+    <span>Threads</span>
+  </button>
+  <button type="button" class="mobile-tab" data-tab="users" onclick="setMobileTab('users')">
+    <span class="mtab-icon">👥</span>
+    <span id="mUsersTabLabel">Users</span>
+  </button>
+  <button type="button" class="mobile-tab" data-tab="settings" onclick="setMobileTab('settings')">
+    <span class="mtab-icon">⚙️</span>
+    <span>Settings</span>
+  </button>
+</nav>
 
 <div id="rawLogModal" class="modal-backdrop" onclick="if(event.target===this)closeRawLogModal()">
   <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="rawLogModalTitle">
@@ -1252,6 +1749,83 @@
 let selectedRootId = null;
 let selectedThreadTitle = '';
 let selectedReplyTo = null;
+let mobileActiveTab = 'chat';
+const mobileMql = window.matchMedia('(max-width: 768px)');
+function isMobileLayout() {
+  return mobileMql.matches;
+}
+function isUsersVisible() {
+  return !document.getElementById('usersPane').classList.contains('hidden') ||
+    (isMobileLayout() && mobileActiveTab === 'users');
+}
+function isThreadsPaneVisible() {
+  return !document.getElementById('threadsPane').classList.contains('hidden') ||
+    (isMobileLayout() && mobileActiveTab === 'threads');
+}
+function isPeersVisible() {
+  return document.getElementById('peersDrawer').classList.contains('open') ||
+    (isMobileLayout() && mobileActiveTab === 'settings');
+}
+function setMobileTab(tab) {
+  mobileActiveTab = tab;
+  document.body.dataset.mobileTab = tab;
+  closeEmojiPicker();
+  for (const btn of document.querySelectorAll('#mobileTabBar .mobile-tab')) {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  }
+  if (tab === 'threads') {
+    loadActiveThreads();
+  } else if (tab === 'users') {
+    loadUsers();
+  } else if (tab === 'settings') {
+    syncMobileSettingsInputs();
+    loadPeers();
+  } else if (tab === 'chat') {
+    const scroller = document.getElementById('streamScroll');
+    if (scroller && isNearBottom(scroller)) scrollToBottom(scroller);
+  }
+}
+function syncMobileSettingsInputs() {
+  const mAuth = document.getElementById('mAuthorInput');
+  const mName = document.getElementById('mNameInput');
+  const mDelay = document.getElementById('mDelayThreshInput');
+  if (mAuth && document.activeElement !== mAuth) {
+    mAuth.value = document.getElementById('authorInput').value;
+  }
+  if (mName && document.activeElement !== mName) {
+    mName.value = document.getElementById('nameInput').value;
+  }
+  if (mDelay && document.activeElement !== mDelay) {
+    mDelay.value = delayThresholdSec;
+  }
+}
+function onMobileAuthorChange() {
+  const mAuth = document.getElementById('mAuthorInput');
+  document.getElementById('authorInput').value = mAuth.value;
+  onAuthorChange();
+  syncMobileSettingsInputs();
+}
+async function saveMobileDisplayName() {
+  document.getElementById('nameInput').value = document.getElementById('mNameInput').value;
+  await saveDisplayName();
+  const note = document.getElementById('mNameSavedNote');
+  if (note) {
+    note.classList.add('show');
+    setTimeout(() => note.classList.remove('show'), 1800);
+  }
+}
+function updateMobileDelayThreshold() {
+  document.getElementById('delayThreshInput').value = document.getElementById('mDelayThreshInput').value;
+  updateDelayThreshold();
+}
+async function addMobilePeerFromUI() {
+  const mInp = document.getElementById('mAddPeerInput');
+  document.getElementById('addPeerInput').value = mInp.value;
+  await addPeerFromUI();
+  if (!document.getElementById('addPeerInput').value) {
+    mInp.value = '';
+  }
+}
 let threadMsgsById = {};
 let allMsgsById = {};
 let rawMsgsById = {};
@@ -1331,7 +1905,7 @@ function applyUserColor(call, hex, rerenderUsers = false) {
   persistUserColors();
   loadThreads(false);
   if (selectedRootId) refreshOpenThread(false);
-  if (rerenderUsers && !document.getElementById('usersPane').classList.contains('hidden')) {
+  if (rerenderUsers && isUsersVisible()) {
     renderUsersPane();
   }
 }
@@ -1428,6 +2002,7 @@ function updateDelayThreshold() {
   if (!Number.isNaN(v) && v >= 0) {
     delayThresholdSec = v;
     localStorage.setItem('tarpn_delay_thresh_sec', String(v));
+    syncMobileSettingsInputs();
     loadThreads(false);
     if (selectedRootId) refreshOpenThread(false);
   }
@@ -1697,7 +2272,9 @@ async function loadUsers() {
   }
   document.getElementById('usersToggleBtn').textContent = `Users (${list.length})`;
   document.getElementById('usersPaneTitle').textContent = `Users (${list.length})`;
-  if (!document.getElementById('usersPane').classList.contains('hidden')) {
+  const mUsersLbl = document.getElementById('mUsersTabLabel');
+  if (mUsersLbl) mUsersLbl.textContent = list.length ? `Users (${list.length})` : 'Users';
+  if (isUsersVisible()) {
     renderUsersPane();
   }
 }
@@ -1766,6 +2343,9 @@ function toggleUsers() {
 
 function insertMention(call) {
   const threadOpen = !document.getElementById('threadPane').classList.contains('hidden');
+  if (!threadOpen && isMobileLayout() && mobileActiveTab !== 'chat') {
+    setMobileTab('chat');
+  }
   const ta = document.getElementById(threadOpen ? 'replyBody' : 'mainBody');
   const start = ta.selectionStart ?? ta.value.length;
   const end = ta.selectionEnd ?? ta.value.length;
@@ -1907,6 +2487,7 @@ function currentAuthor() {
 function syncNameInput() {
   const call = currentAuthor();
   document.getElementById('nameInput').value = displayNames[call] || '';
+  syncMobileSettingsInputs();
 }
 function onAuthorChange() {
   syncNameInput();
@@ -2043,7 +2624,7 @@ function markThreadSeen(idStr, latestTs) {
   offscreenAlerts = offscreenAlerts.filter(a => a.rootId !== idStr);
   renderThreadToast();
   updateThreadsBadge();
-  if (!document.getElementById('threadsPane').classList.contains('hidden')) {
+  if (isThreadsPaneVisible()) {
     renderThreadsPane();
   }
 }
@@ -2076,6 +2657,16 @@ function updateThreadsBadge() {
   document.getElementById('threadsPaneTitle').textContent = unreadCount > 0
     ? `Active Threads (${unreadCount} new)`
     : `Active Threads (${activeThreadsList.length})`;
+  const mBadge = document.getElementById('mThreadsBadge');
+  if (mBadge) {
+    if (unreadCount > 0) {
+      mBadge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+      mBadge.classList.add('show');
+    } else {
+      mBadge.textContent = '';
+      mBadge.classList.remove('show');
+    }
+  }
 }
 
 async function loadActiveThreads() {
@@ -2097,7 +2688,7 @@ async function loadActiveThreads() {
     persistThreadSeen();
   }
   updateThreadsBadge();
-  if (!document.getElementById('threadsPane').classList.contains('hidden')) {
+  if (isThreadsPaneVisible()) {
     renderThreadsPane();
   }
 }
@@ -2201,6 +2792,10 @@ function openLatestToastThread() {
 }
 
 function openThreadsPaneFromToast() {
+  if (isMobileLayout()) {
+    setMobileTab('threads');
+    return;
+  }
   document.getElementById('threadsPane').classList.remove('hidden');
   loadActiveThreads();
 }
@@ -2481,9 +3076,29 @@ async function loadPeers() {
   document.getElementById('autoPeerControls').style.display = mode === 'auto' ? 'flex' : 'none';
   document.getElementById('staticModeHint').style.display = mode === 'static' ? 'inline' : 'none';
 
+  const mBadge = document.getElementById('mRoutingModeBadge');
+  if (mBadge) {
+    mBadge.textContent = `routing: ${mode}`;
+    mBadge.className = mode === 'auto' ? 'pill ok' : 'pill';
+  }
+  const mAuto = document.getElementById('mAutoPeerControls');
+  if (mAuto) mAuto.style.display = mode === 'auto' ? 'flex' : 'none';
+  const mStatic = document.getElementById('mStaticModeHint');
+  if (mStatic) mStatic.style.display = mode === 'static' ? 'block' : 'none';
+  const mRefBtn = document.getElementById('mRefreshTopoBtn');
+  if (mRefBtn) mRefBtn.style.display = mode === 'auto' ? '' : 'none';
+  const mScanBtn = document.getElementById('mScanNeighborsBtn');
+  if (mScanBtn) mScanBtn.style.display = mode === 'auto' ? '' : 'none';
+
   const tb = document.getElementById('peersBody');
   tb.innerHTML = '';
-  for (const p of (st.peers || [])) {
+  const mList = document.getElementById('mPeersList');
+  if (mList) mList.innerHTML = '';
+  const peers = st.peers || [];
+  if (mList && !peers.length) {
+    mList.innerHTML = '<div style="font-size:12px;color:var(--muted);text-align:center;padding:8px">No RF peers yet</div>';
+  }
+  for (const p of peers) {
     const state = p.active ? 'syncing' : (p.role === 'standby' ? 'standby' : (p.dirty ? 'dirty' : 'synced'));
     let roleLabel = p.role || 'static';
     let roleColor = roleLabel === 'active' || roleLabel === 'static' ? 'var(--green)' : 'var(--muted)';
@@ -2494,6 +3109,32 @@ async function loadPeers() {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${esc(p.call)}${esc(dialInfo)}</td><td style="color:${roleColor}">${esc(roleLabel)}</td><td>${esc(modeStr)}</td><td>${esc(p.source || '-')}</td><td>${state}</td><td>${p.pending_out}</td><td>${p.tx_bytes} / ${p.rx_bytes}</td><td>${p.sync_count}</td><td>${p.negotiated_ver ? 'v' + p.negotiated_ver : '-'}</td><td style="color:var(--amber)">${esc(p.last_error)}</td><td>${rmBtn}</td>`;
     tb.appendChild(tr);
+
+    if (mList) {
+      const card = document.createElement('div');
+      card.className = 'mpeer-card';
+      card.innerHTML = `
+        <div class="mpeer-top">
+          <span class="mpeer-call">${esc(p.call)}${esc(dialInfo)}</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <span class="pill" style="color:${roleColor}">${esc(roleLabel)}</span>
+            ${rmBtn}
+          </div>
+        </div>
+        <div class="mpeer-meta">
+          <span>mode: ${esc(modeStr)}</span>
+          <span>src: ${esc(p.source || '-')}</span>
+          <span>state: ${esc(state)}</span>
+        </div>
+        <div class="mpeer-meta">
+          <span>pending: ${p.pending_out}</span>
+          <span>tx/rx: ${p.tx_bytes}/${p.rx_bytes}B</span>
+          <span>syncs: ${p.sync_count}</span>
+          <span>${p.negotiated_ver ? 'v' + p.negotiated_ver : '-'}</span>
+        </div>
+        ${p.last_error ? `<div class="mpeer-err">${esc(p.last_error)}</div>` : ''}`;
+      mList.appendChild(card);
+    }
   }
   if (mode === 'auto') loadTopologyDatalist();
 }
@@ -2602,7 +3243,7 @@ function connectWS() {
     }
     if (incomingReplies.length) renderThreadToast();
 
-    if (document.getElementById('peersDrawer').classList.contains('open')) loadPeers();
+    if (isPeersVisible()) loadPeers();
     if (document.getElementById('rawLogModal').classList.contains('open')) loadRawLog();
   };
 }
@@ -2612,6 +3253,36 @@ attachMentionAutocomplete(document.getElementById('replyBody'), document.getElem
 document.getElementById('nameInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); saveDisplayName(); }
 });
+document.getElementById('mNameInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); saveMobileDisplayName(); }
+});
+document.getElementById('mAddPeerInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); addMobilePeerFromUI(); }
+});
+
+// On mobile touch layouts, tapping a message row reveals its inline action bar cleanly.
+function attachMobileRowTap(listEl) {
+  if (!listEl) return;
+  listEl.addEventListener('click', e => {
+    if (!isMobileLayout()) return;
+    const actBtn = e.target.closest('.act-btn');
+    if (actBtn) {
+      const r = actBtn.closest('.chat-row');
+      if (r) r.classList.remove('mobile-actions-open');
+      return;
+    }
+    if (e.target.closest('a, button, input, textarea, .mention, .thread-bar, .inline-edit-box')) return;
+    const row = e.target.closest('.chat-row');
+    if (!row || !row.querySelector('.hover-actions')) return;
+    const wasOpen = row.classList.contains('mobile-actions-open');
+    for (const openRow of document.querySelectorAll('.chat-row.mobile-actions-open')) {
+      openRow.classList.remove('mobile-actions-open');
+    }
+    if (!wasOpen) row.classList.add('mobile-actions-open');
+  });
+}
+attachMobileRowTap(document.getElementById('threadList'));
+attachMobileRowTap(document.getElementById('replyList'));
 document.getElementById('threadTitleInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); saveThreadTitle(); }
   if (e.key === 'Escape') { e.preventDefault(); cancelEditTitle(); }
@@ -2823,10 +3494,11 @@ document.addEventListener('keydown', e => {
   }
 });
 document.getElementById('delayThreshInput').value = delayThresholdSec;
+syncMobileSettingsInputs();
 
 loadInfo().then(() => loadThreads(true));
 connectWS();
-setInterval(() => { if (document.getElementById('peersDrawer').classList.contains('open')) loadPeers(); }, 3000);
+setInterval(() => { if (isPeersVisible()) loadPeers(); }, 3000);
 </script>
 </body>
 </html>

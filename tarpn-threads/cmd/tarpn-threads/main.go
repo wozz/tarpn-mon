@@ -117,7 +117,7 @@ func runBridge(args []string) int {
 
 	conn, err := net.DialTimeout(network, target, 5*time.Second)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "tarpn-threads bridge: daemon unavailable (%v)\r\n", err)
+		_, _ = fmt.Fprint(os.Stderr, "tarpn-threads: daemon unavailable\r\n")
 		return 1
 	}
 	defer conn.Close()

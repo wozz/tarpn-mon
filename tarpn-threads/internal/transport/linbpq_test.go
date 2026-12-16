@@ -3,6 +3,7 @@ package transport
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -141,5 +142,21 @@ func TestMonitorHeaderParsing(t *testing.T) {
 	nm := monNodesCallRe.FindAllStringSubmatch(nodesBody, -1)
 	if len(nm) != 1 || nm[0][1] != "TEST7-1" {
 		t.Fatalf("failed to parse NODES call: %v", nm)
+	}
+}
+
+func TestLineConnDaemonUnavailableReturnsErrAppUnavailable(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	go func() {
+		_, _ = c2.Write([]byte("tarpn-threads bridge: daemon unavailable (dial unix /run/tarpn-threads/tchat.sock: no such file)\r\n"))
+	}()
+
+	lc := NewLineConn(c1, nil, "N2IRZ-2", nil)
+	_, _, err := lc.ReadFrame(context.Background())
+	if !errors.Is(err, ErrAppUnavailable) {
+		t.Fatalf("expected ErrAppUnavailable, got %v", err)
 	}
 }

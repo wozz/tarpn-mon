@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -203,8 +204,11 @@ func (c *LineConn) ReadFrame(ctx context.Context) (wire.Frame, int, error) {
 			}
 		}
 
-		// Non-protocol line from LinBPQ: check for RF disconnect indicators.
+		// Non-protocol line from LinBPQ / xinetd bridge: check for app-unavailable or RF disconnect indicators.
 		lower := strings.ToLower(string(trimmed))
+		if isAppUnavailableLine(lower) {
+			return wire.Frame{}, 0, fmt.Errorf("%w: %s", ErrAppUnavailable, string(trimmed))
+		}
 		if isDisconnectLine(lower) {
 			return wire.Frame{}, 0, io.EOF
 		}
@@ -221,6 +225,12 @@ func (c *LineConn) Close() error {
 	c.closed = true
 	c.mu.Unlock()
 	return c.conn.Close()
+}
+
+func isAppUnavailableLine(lower string) bool {
+	return strings.Contains(lower, "daemon unavailable") ||
+		strings.Contains(lower, "application is not running") ||
+		strings.Contains(lower, "sorry, application")
 }
 
 func isDisconnectLine(lower string) bool {
