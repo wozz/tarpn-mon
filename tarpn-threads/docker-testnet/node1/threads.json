@@ -28,7 +28,7 @@
     "glare_delay_sec": 12,
     "initial_backoff_sec": 8,
     "max_backoff_sec": 30,
-    "read_timeout_sec": 60,
+    "read_timeout_sec": 120,
     "live_window_sec": 1800,
     "max_batch_msgs": 15,
     "max_batch_bytes": 2048,

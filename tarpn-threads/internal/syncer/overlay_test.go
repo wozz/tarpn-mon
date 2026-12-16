@@ -76,15 +76,32 @@ func TestComputeOverlayPlanUserChainAndFailover(t *testing.T) {
 		t.Fatalf("WA2M-2 expected NODE1-2 standby via NODE2-2, got %+v", planW["NODE1-2"])
 	}
 
-	// 4. Failover: if NODE2-2 daemon goes unhealthy, both NODE1-2 and WA2M-2 promote their standby link!
-	unhealthy := map[string]bool{"NODE2-2": true}
-	plan1Fail := ComputeOverlayPlan("NODE1-2", topo1, knownAll, anns, unhealthy)
+	// 4. App-level failover: if NODE2-2's tarpn-threads app is down (while LinBPQ still routes),
+	// both NODE1-2 and WA2M-2 promote their standby link!
+	unhealthyApp := map[string]UnhealthyKind{"NODE2-2": UnhealthyApp}
+	plan1Fail := ComputeOverlayPlan("NODE1-2", topo1, knownAll, anns, unhealthyApp)
 	if plan1Fail["WA2M-2"].Role != PeerRoleActive {
-		t.Fatalf("NODE1-2 expected WA2M-2 promoted to active on NODE2-2 failure, got %+v", plan1Fail["WA2M-2"])
+		t.Fatalf("NODE1-2 expected WA2M-2 promoted to active on NODE2-2 app failure, got %+v", plan1Fail["WA2M-2"])
 	}
-	planWFail := ComputeOverlayPlan("WA2M-2", topoW, knownAll, anns, unhealthy)
+	planWFail := ComputeOverlayPlan("WA2M-2", topoW, knownAll, anns, unhealthyApp)
 	if planWFail["NODE1-2"].Role != PeerRoleActive {
-		t.Fatalf("WA2M-2 expected NODE1-2 promoted to active on NODE2-2 failure, got %+v", planWFail["NODE1-2"])
+		t.Fatalf("WA2M-2 expected NODE1-2 promoted to active on NODE2-2 app failure, got %+v", planWFail["NODE1-2"])
+	}
+
+	// 5. RF-level bottleneck protection: if NODE2-2 is failing on RF/timeout (UnhealthyRF),
+	// NODE1-2 MUST NOT promote WA2M-2 (which only routes through NODE2-2), preventing congestion collapse!
+	unhealthyRF := map[string]UnhealthyKind{"NODE2-2": UnhealthyRF}
+	plan1RF := ComputeOverlayPlan("NODE1-2", topo1, knownAll, anns, unhealthyRF)
+	if plan1RF["NODE2-2"].Role != PeerRoleActive {
+		t.Fatalf("NODE1-2 expected direct neighbor NODE2-2 to stay active for backoff retries, got %+v", plan1RF["NODE2-2"])
+	}
+	if plan1RF["WA2M-2"].Role != PeerRoleStandby || plan1RF["WA2M-2"].CoveredBy != "NODE2-2" {
+		t.Fatalf("NODE1-2 expected WA2M-2 to stay standby (via NODE2-2) when NODE2-2 has RF timeout, got %+v", plan1RF["WA2M-2"])
+	}
+	// Same from WA2M-2: NODE1-2 is only reachable behind NODE2-2, so it stays standby!
+	planWRF := ComputeOverlayPlan("WA2M-2", topoW, knownAll, anns, unhealthyRF)
+	if planWRF["NODE1-2"].Role != PeerRoleStandby || planWRF["NODE1-2"].CoveredBy != "NODE2-2" {
+		t.Fatalf("WA2M-2 expected NODE1-2 to stay standby (via NODE2-2) when NODE2-2 has RF timeout, got %+v", planWRF["NODE1-2"])
 	}
 }
 
@@ -527,5 +544,198 @@ func TestWarmLingerBidirectionalZeroReconnects(t *testing.T) {
 	connects := net.Stats("N2IRZ-2", "WA2M-2").Connects.Load()
 	if connects != 1 {
 		t.Fatalf("expected exactly 1 connection across 4 back-and-forth messages during linger, got %d", connects)
+	}
+}
+
+func TestComputeOverlayPlanDiamondAlternatePathAndSameBaseCall(t *testing.T) {
+	// Diamond: NODEA-2 -- NODEB-2 (T, UnhealthyRF) -- NODED-2 (T)
+	//                 \-- LEGACY-2 (no threads)    --/
+	anns := map[string]store.NodeAnnounceRecord{
+		"NODEA-2": {Node: "NODEA-2", Announcement: model.NodeAnnouncement{Neighbors: []string{"NODEB-2", "LEGACY-2"}}},
+		"NODEB-2": {Node: "NODEB-2", Announcement: model.NodeAnnouncement{Neighbors: []string{"NODEA-2", "NODED-2"}}},
+		"NODED-2": {Node: "NODED-2", Announcement: model.NodeAnnouncement{Neighbors: []string{"NODEB-2", "LEGACY-2"}}},
+	}
+	known := map[string]KnownPeerInfo{
+		"NODEB-2": {Call: "NODEB-2", Source: "gossip"},
+		"NODED-2": {Call: "NODED-2", Source: "gossip"},
+	}
+	topoA := transport.TopologySnapshot{
+		Routes: []transport.RouteEntry{
+			{Call: "NODEB-2", Port: 1, Quality: 200},
+			{Call: "LEGACY-2", Port: 2, Quality: 200},
+		},
+		Nodes: []transport.NodeEntry{
+			{Call: "NODED-2", Via: "LEGACY-2", Port: 2, Quality: 170},
+		},
+	}
+	// Even when NODEB-2 has UnhealthyRF, NODED-2 has a genuine alternate RF path via LEGACY-2 -> MUST promote!
+	plan := ComputeOverlayPlan("NODEA-2", topoA, known, anns, map[string]UnhealthyKind{"NODEB-2": UnhealthyRF})
+	if plan["NODED-2"].Role != PeerRoleActive {
+		t.Fatalf("expected NODED-2 active via alternate LEGACY-2 path when NODEB-2 is RF-unhealthy, got %+v", plan["NODED-2"])
+	}
+
+	// Same-ham multi-node SSID check: N2IRZ-2 should ignore its own local N2IRZ-5 (Via=="")
+	// but still allow discovering a remote N2IRZ-5 reached via another node (Via=="N2IRZ-3").
+	if MatchesDiscoverSSID(transport.NodeEntry{Call: "N2IRZ-5", Via: ""}, "N2IRZ-2", 5, "") {
+		t.Fatalf("expected local N2IRZ-5 (empty Via) to be ignored as self")
+	}
+	if !MatchesDiscoverSSID(transport.NodeEntry{Call: "N2IRZ-5", Via: "N2IRZ-3"}, "N2IRZ-2", 5, "") {
+		t.Fatalf("expected remote N2IRZ-5 via N2IRZ-3 to be discoverable")
+	}
+}
+
+func TestSkippedRangesDownstreamPropagationZeroInfiniteLoop(t *testing.T) {
+	// Chain: WA2M-2 (old history) <-> N2IRZ-3 (brand-new, gets skipped_ranges) <-> N4RFC-2 (brand-new)
+	// Regression test for the bug where N2IRZ-3 had skipped_ranges not in `messages`, causing
+	// SelectMessagesForPeer to return empty skipped + empty batch and runInitiatorSession's linger
+	// loop to spin infinitely at 100% duty cycle!
+	dir := t.TempDir()
+	stA, err := store.Open(filepath.Join(dir, "a.db"), "WA2M-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stA.Close()
+	stB, err := store.Open(filepath.Join(dir, "b.db"), "N2IRZ-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stB.Close()
+	stC, err := store.Open(filepath.Join(dir, "c.db"), "N4RFC-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stC.Close()
+
+	now := time.Now().Unix()
+	oldTime := now - 2*24*3600
+	var oldMsgs []model.Message
+	for i := uint32(1); i <= 10; i++ {
+		oldMsgs = append(oldMsgs, model.Message{
+			ID:        model.MsgID{Node: "WA2M-2", Epoch: stA.Epoch(), Seq: i},
+			Author:    "WA2M",
+			CreatedAt: oldTime + int64(i),
+			Kind:      model.KindChat,
+			Body:      "older history message",
+		})
+	}
+	if _, err := stA.InsertMessages(oldMsgs); err != nil {
+		t.Fatal(err)
+	}
+	// Fresh message on A after install time
+	if _, err := stA.CreateLocalMessage("WA2M", "fresh live message", "", nil, nil, model.KindChat, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	net := transport.NewMemNetwork()
+	opts := Options{
+		DiscoveryMode:          DiscoveryModeStatic,
+		LingerDuration:         2 * time.Second,
+		RelayCoalesce:          20 * time.Millisecond,
+		BatchPause:             5 * time.Millisecond,
+		GlareDelay:             50 * time.Millisecond,
+		InitialBackoff:         50 * time.Millisecond,
+		MaxBackoff:             200 * time.Millisecond,
+		ReadTimeout:            2 * time.Second,
+		SyncMaxAgeSec:          7 * 24 * 3600,
+		InitialSyncLookbackSec: 0,
+		SyncOnStartup:          true,
+	}
+
+	syA := New(stA, net.NodeTransport("WA2M-2"), []transport.PeerConfig{{Call: "N2IRZ-3"}}, opts, nil)
+	syB := New(stB, net.NodeTransport("N2IRZ-3"), []transport.PeerConfig{{Call: "WA2M-2"}, {Call: "N4RFC-2"}}, opts, nil)
+	syC := New(stC, net.NodeTransport("N4RFC-2"), []transport.PeerConfig{{Call: "N2IRZ-3"}}, opts, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = syA.Start(ctx)
+	_ = syB.Start(ctx)
+	_ = syC.Start(ctx)
+	defer syA.Stop()
+	defer syB.Stop()
+	defer syC.Stop()
+
+	// Wait until all 3 nodes converge to identical StateHash (meaning skipped_ranges propagated A -> B -> C!)
+	dl := time.Now().Add(4 * time.Second)
+	for time.Now().Before(dl) {
+		ha, hb, hc := stA.StateHash(), stB.StateHash(), stC.StateHash()
+		if ha == hb && hb == hc {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if stA.StateHash() != stB.StateHash() || stB.StateHash() != stC.StateHash() {
+		t.Fatalf("expected identical StateHash across A/B/C after skipped_ranges propagation: A=%x B=%x C=%x",
+			stA.StateHash(), stB.StateHash(), stC.StateHash())
+	}
+
+	// Verify C received only the 1 fresh chat message (not the 10 old ones)
+	tc, _ := stC.ListThreads(50)
+	if len(tc) != 1 {
+		t.Fatalf("expected C to have 1 live thread (10 old skipped), got %d", len(tc))
+	}
+
+	// Now verify ZERO continuous traffic during warm linger (the old bug looped infinitely!)
+	time.Sleep(150 * time.Millisecond)
+	stBC := net.Stats("N2IRZ-3", "N4RFC-2")
+	txBefore := stBC.BytesAtoB.Load() + stBC.BytesBtoA.Load()
+	time.Sleep(400 * time.Millisecond)
+	txAfter := stBC.BytesAtoB.Load() + stBC.BytesBtoA.Load()
+	if txAfter != txBefore {
+		t.Fatalf("expected 0 idle linger bytes between N2IRZ-3 and N4RFC-2, got +%d bytes (infinite sync loop!)", txAfter-txBefore)
+	}
+}
+
+func TestPassiveMonitorDoesNotBypassBackoffOnMarginalLink(t *testing.T) {
+	dir := t.TempDir()
+	stA, err := store.Open(filepath.Join(dir, "a.db"), "WA2M-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stA.Close()
+
+	net := transport.NewMemNetwork()
+	net.Cut("WA2M-2", "N2IRZ-2")
+
+	// Production-like InitialBackoff (>= 1s) so passive monitor uses the 5-minute silence threshold.
+	opts := Options{
+		DiscoveryMode:  DiscoveryModeStatic,
+		LingerDuration: 0,
+		GlareDelay:     0,
+		InitialBackoff: 10 * time.Second,
+		MaxBackoff:     5 * time.Minute,
+		ReadTimeout:    2 * time.Second,
+		SyncOnStartup:  false,
+	}
+	trA := net.NodeTransport("WA2M-2")
+	syA := New(stA, trA, []transport.PeerConfig{{Call: "N2IRZ-2"}}, opts, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = syA.Start(ctx)
+	defer syA.Stop()
+
+	// Create a dirty local message so WA2M-2 makes 1 outbound attempt that fails on the cut link.
+	if _, err := syA.PostLocalMessage("WA2M", "hello marginal link", "", nil, nil, model.KindChat, nil); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+
+	// Simulate N2IRZ-2 transmitting <RR>/ID/NODES frames repeatedly on a marginal link (not silent!).
+	for i := 0; i < 6; i++ {
+		syA.OnPeerHeard("N2IRZ-2", 2)
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	syA.mu.Lock()
+	pr := syA.peers["N2IRZ-2"]
+	fails := pr.consecFails
+	backoff := pr.backoff
+	syA.mu.Unlock()
+
+	if fails != 1 {
+		t.Fatalf("expected exactly 1 failed attempt (no passive-monitor retry storm), got %d", fails)
+	}
+	if backoff < 20*time.Second {
+		t.Fatalf("expected exponential backoff (>=20s) to stay intact, got %v", backoff)
 	}
 }

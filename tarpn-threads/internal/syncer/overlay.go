@@ -17,6 +17,21 @@ const (
 	PeerRoleProbe   = "probe"   // Direct RF neighbor scheduled for one-shot TCHAT capability check
 )
 
+// UnhealthyKind classifies why a peer is temporarily unhealthy so overlay failover
+// never piles extra connects onto a failing/congested RF bottleneck link.
+type UnhealthyKind uint8
+
+const (
+	UnhealthyNone UnhealthyKind = 0
+	// UnhealthyApp means LinBPQ connected fine, but the peer's tarpn-threads app/TCHAT is down.
+	// Transiting through that peer's healthy LinBPQ node can still succeed.
+	UnhealthyApp UnhealthyKind = 1
+	// UnhealthyRF means the RF/L2/NETROM link itself timed out or failed.
+	// Transiting through this peer uses the exact same failing/congested RF link, so peers ONLY
+	// reachable behind it stay in standby instead of piling extra connects onto the bottleneck.
+	UnhealthyRF UnhealthyKind = 2
+)
+
 // KnownPeerInfo summarizes a known tarpn-threads peer fed into ComputeOverlayPlan.
 type KnownPeerInfo struct {
 	Call          string
@@ -49,7 +64,7 @@ func ComputeOverlayPlan(
 	topo transport.TopologySnapshot,
 	known map[string]KnownPeerInfo,
 	announcements map[string]store.NodeAnnounceRecord,
-	unhealthy map[string]bool,
+	unhealthy map[string]UnhealthyKind,
 ) map[string]OverlayDecision {
 	localNode = model.NormalizeCall(localNode)
 
@@ -115,7 +130,7 @@ func ComputeOverlayPlan(
 		if c == "" || c == localNode {
 			continue
 		}
-		if !unhealthy[c] {
+		if unhealthy[c] == UnhealthyNone {
 			healthyThreads[c] = true
 		}
 	}
@@ -217,8 +232,10 @@ func ComputeOverlayPlan(
 		}
 	}
 
-	// 3. Stopped-BFS from localNode: do NOT expand through healthyThreads nodes.
-	// Any Threads node reached by stopped-BFS has a path with zero healthy Threads nodes in between!
+	// 3. Stopped-BFS from localNode: do NOT expand through healthyThreads nodes,
+	// AND do NOT expand through RF-unhealthy bottleneck nodes (UnhealthyRF) so failing over
+	// never piles extra multi-hop connects onto an already struggling/congested RF link!
+	// (UnhealthyApp nodes still allow transit through their healthy LinBPQ router.)
 	frontier := make(map[string]bool)
 	visitedStopped := map[string]bool{localNode: true}
 	queue := []string{localNode}
@@ -235,12 +252,15 @@ func ComputeOverlayPlan(
 				frontier[nxt] = true
 				continue // stop expanding through a healthy Threads node
 			}
+			if unhealthy[nxt] == UnhealthyRF {
+				continue // RF link itself is failing; do not transit through this bottleneck
+			}
 			queue = append(queue, nxt)
 		}
 	}
 
-	// 4. Full BFS from localNode to determine reachability & the first healthy Threads node on the shortest path
-	// (used to explain "standby (via X)" and distinguish truly covered peers from peers not yet in adj).
+	// 4. Full BFS from localNode to determine reachability & the first covering Threads node
+	// (either healthy or an RF-failing bottleneck blocking that branch) on the shortest path.
 	firstThreadCover := make(map[string]string)
 	visitedFull := map[string]bool{localNode: true}
 	type bfsItem struct {
@@ -262,7 +282,7 @@ func ComputeOverlayPlan(
 				firstThreadCover[nxt] = cover
 			}
 			nextCover := cover
-			if nextCover == "" && healthyThreads[nxt] {
+			if nextCover == "" && (healthyThreads[nxt] || unhealthy[nxt] == UnhealthyRF) {
 				nextCover = nxt
 			}
 			fqueue = append(fqueue, bfsItem{node: nxt, cover: nextCover})
@@ -351,12 +371,12 @@ func ComputeOverlayPlan(
 			// Reachable in physical graph, and every path passes through a healthy Threads node.
 			role = PeerRoleStandby
 			coveredBy = firstThreadCover[call]
-		} else if via != "" && via != call && healthyThreads[via] {
+		} else if via != "" && via != call && (healthyThreads[via] || unhealthy[via] == UnhealthyRF) {
 			// Not yet in announced RF graph, but local LinBPQ NODES says our direct next-hop
-			// is already a healthy Threads node -> defer to that neighbor!
+			// is already a healthy (or RF-failing bottleneck) Threads node -> defer to that neighbor!
 			role = PeerRoleStandby
 			coveredBy = via
-		} else if unhealthy[call] && !visitedFull[call] {
+		} else if unhealthy[call] != UnhealthyNone && !visitedFull[call] {
 			// Keep unhealthy direct/seed peers active so backoff retries can heal them,
 			// unless they were explicitly covered above.
 			role = PeerRoleActive
@@ -438,7 +458,14 @@ func MatchesDiscoverSSID(entry transport.NodeEntry, localNode string, discoverSS
 		return false
 	}
 	c := model.NormalizeCall(entry.Call)
-	if c == "" || model.BaseCall(c) == model.BaseCall(localNode) {
+	local := model.NormalizeCall(localNode)
+	if c == "" || c == local {
+		return false
+	}
+	// Ignore our own local application SSID (same base callsign with no remote next-hop or via self),
+	// while still allowing two distinct nodes operated by the same ham (e.g. N2IRZ-2 and N2IRZ-3) to discover each other.
+	via := model.NormalizeCall(entry.Via)
+	if model.BaseCall(c) == model.BaseCall(local) && (via == "" || via == local) {
 		return false
 	}
 	if callSSID(c) != discoverSSID {

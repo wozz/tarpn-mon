@@ -849,6 +849,7 @@ func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec i
 	var candidates []model.Message
 	var skipped model.VectorClock
 	for origin, rs := range missing {
+		var found model.RangeSet
 		for _, rg := range rs {
 			rows, err := s.db.Query(`SELECT origin_node, epoch, seq, author, created_at, received_at,
 				thread_root_node, thread_root_epoch, thread_root_seq,
@@ -866,6 +867,7 @@ func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec i
 					rows.Close()
 					return nil, nil, false, err
 				}
+				found.Add(m.ID.Seq)
 				if minChatCreatedAt > 0 && m.CreatedAt < minChatCreatedAt {
 					// Always sync the latest LWW control state (names, topology, titles) regardless of age.
 					if !latestCtrl[m.ID] {
@@ -879,6 +881,14 @@ func (s *Store) SelectMessagesForPeer(missing model.VectorClock, liveWindowSec i
 				candidates = append(candidates, m)
 			}
 			rows.Close()
+		}
+		// Any seq present in our clock (e.g. from skipped_ranges) that has no stored row in `messages`
+		// must be propagated in `skipped` so downstream peers fast-forward their clocks and never spin.
+		if absent := rs.Difference(found); len(absent) > 0 {
+			if skipped == nil {
+				skipped = make(model.VectorClock)
+			}
+			skipped[origin] = skipped[origin].Union(absent)
 		}
 	}
 	if len(candidates) == 0 {

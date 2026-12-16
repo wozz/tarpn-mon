@@ -30,19 +30,34 @@ var (
 
 // QueryTopology queries local LinBPQ `R R` (ROUTES) and `N` / `N <call>` (NODES) over Telnet (:8010).
 // Purely local to LinBPQ — generates ZERO RF transmissions.
+// Retries once after a brief pause on transient local Telnet resets (e.g. concurrent tarpn-mon polls).
 func (t *LinBPQTransport) QueryTopology(ctx context.Context) (TopologySnapshot, error) {
 	addr := fmt.Sprintf("%s:%d", t.cfg.Host, t.cfg.TelnetPort)
-	d := net.Dialer{Timeout: 8 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return TopologySnapshot{}, fmt.Errorf("dial linbpq telnet %s: %w", addr, err)
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return TopologySnapshot{}, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		d := net.Dialer{Timeout: 8 * time.Second}
+		conn, err := d.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			lastErr = fmt.Errorf("dial linbpq telnet %s: %w", addr, err)
+			continue
+		}
+		stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		snap, err := t.queryTopologyOverConn(ctx, conn)
+		stopClose()
+		_ = conn.Close()
+		if err == nil {
+			return snap, nil
+		}
+		lastErr = err
 	}
-	defer conn.Close()
-
-	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stopClose()
-
-	return t.queryTopologyOverConn(ctx, conn)
+	return TopologySnapshot{}, lastErr
 }
 
 func (t *LinBPQTransport) queryTopologyOverConn(ctx context.Context, conn net.Conn) (TopologySnapshot, error) {

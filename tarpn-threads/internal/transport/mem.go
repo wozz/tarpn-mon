@@ -158,7 +158,7 @@ func (t *MemNodeTransport) Dial(ctx context.Context, peer PeerConfig) (Conn, err
 		return nil, fmt.Errorf("link %s is down", k)
 	}
 	if handler == nil {
-		return nil, fmt.Errorf("node %s is offline", target)
+		return nil, fmt.Errorf("%w: node %s is offline", ErrAppUnavailable, target)
 	}
 
 	st := t.net.Stats(t.nodeCall, target)

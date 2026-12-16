@@ -24,10 +24,13 @@ type LinBPQConfig struct {
 	MonitorPort int    `json:"monitor_port"`          // default 8011 (0 disables monitor)
 	ListenAddr  string `json:"listen_addr,omitempty"` // default "127.0.0.1:63002" when listen_unix is empty
 	ListenUnix  string `json:"listen_unix,omitempty"` // optional Unix socket for stock TARPN xinetd bridge (/run/tarpn-threads/tchat.sock)
-	User        string `json:"user"`                  // LinBPQ telnet login user
-	Password    string `json:"password"`              // LinBPQ telnet password (stock TARPN: "p")
-	NumPorts    int    `json:"num_ports"`             // number of RF ports to monitor (default 12)
-	DialTimeout time.Duration
+	User           string        `json:"user"`                       // LinBPQ telnet login user
+	Password       string        `json:"password"`                   // LinBPQ telnet password (stock TARPN: "p")
+	NumPorts       int           `json:"num_ports"`                  // number of RF ports to monitor (default 12)
+	DialTimeoutSec int           `json:"dial_timeout_sec,omitempty"` // RF connect timeout in seconds (default 180s; > LinBPQ 120s L4 t/o)
+	CmdTimeoutSec  int           `json:"cmd_timeout_sec,omitempty"`  // TCHAT command wait timeout in seconds (default 180s)
+	DialTimeout    time.Duration `json:"-"`
+	CmdTimeout     time.Duration `json:"-"`
 }
 
 func (c LinBPQConfig) withDefaults() LinBPQConfig {
@@ -44,7 +47,21 @@ func (c LinBPQConfig) withDefaults() LinBPQConfig {
 		c.NumPorts = 12
 	}
 	if c.DialTimeout == 0 {
-		c.DialTimeout = 45 * time.Second
+		if c.DialTimeoutSec > 0 {
+			c.DialTimeout = time.Duration(c.DialTimeoutSec) * time.Second
+		} else {
+			// Exceed LinBPQ's 120s NET/ROM connect timeout so LinBPQ returns a clean failure
+			// instead of us hanging up mid-connect and creating zombie CON ACK / RESET storms on 300-600b links.
+			c.DialTimeout = 180 * time.Second
+		}
+	}
+	if c.CmdTimeout == 0 {
+		if c.CmdTimeoutSec > 0 {
+			c.CmdTimeout = time.Duration(c.CmdTimeoutSec) * time.Second
+		} else {
+			// Survive 12+ FRACK=12.5s retries on marginal 300-600 baud links when invoking TCHAT.
+			c.CmdTimeout = 180 * time.Second
+		}
 	}
 	return c
 }
@@ -188,13 +205,18 @@ func (t *LinBPQTransport) dialOverTelnetConn(ctx context.Context, conn net.Conn,
 		if _, err := conn.Write([]byte(peer.Command + "\r")); err != nil {
 			return nil, fmt.Errorf("send app command %s: %w", peer.Command, err)
 		}
-		cmdCtx, cmdCancel := context.WithTimeout(ctx, 30*time.Second)
+		cmdCtx, cmdCancel := context.WithTimeout(ctx, t.cfg.CmdTimeout)
 		defer cmdCancel()
 		stopCmdClose := context.AfterFunc(cmdCtx, func() {
 			_ = conn.Close()
 		})
 		defer stopCmdClose()
 		if err := waitForRFConnect(cmdCtx, conn, r, peer.Command); err != nil {
+			// Only tag as ErrAppUnavailable when the remote LinBPQ explicitly rejected the TCHAT
+			// command (not on RF timeout or link failure).
+			if strings.Contains(err.Error(), "rejected:") {
+				return nil, fmt.Errorf("%w: invoke %s on %s: %v", ErrAppUnavailable, peer.Command, peer.Call, err)
+			}
 			return nil, fmt.Errorf("invoke %s on %s: %w", peer.Command, peer.Call, err)
 		}
 		stopCmdClose()
@@ -517,7 +539,9 @@ func waitForRFConnect(ctx context.Context, conn net.Conn, r *bufio.Reader, targe
 		if strings.Contains(lower, "failure with") ||
 			strings.Contains(lower, "busy from") ||
 			strings.Contains(lower, "invalid callsign") ||
+			strings.Contains(lower, "invalid command") ||
 			strings.Contains(lower, "not found") ||
+			strings.Contains(lower, "not running") ||
 			strings.Contains(lower, "downlink connect") ||
 			strings.Contains(lower, "sorry") ||
 			strings.Contains(lower, "link failure") {

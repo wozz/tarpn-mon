@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,10 +65,10 @@ func DefaultOptions() Options {
 		LingerDuration:         15 * time.Minute,
 		RelayCoalesce:        1500 * time.Millisecond,
 		BatchPause:           500 * time.Millisecond,
-		GlareDelay:           15 * time.Second,
-		InitialBackoff:       15 * time.Second,
-		MaxBackoff:           15 * time.Minute,
-		ReadTimeout:          45 * time.Second,
+		GlareDelay:             15 * time.Second,
+		InitialBackoff:         30 * time.Second,
+		MaxBackoff:             15 * time.Minute,
+		ReadTimeout:            180 * time.Second,
 		LiveWindowSec:          1800,
 		SyncMaxAgeSec:          7 * 24 * 3600,
 		InitialSyncLookbackSec: 0,
@@ -179,6 +180,7 @@ type peerRuntime struct {
 	coveredBy      string
 	quality        int
 	consecFails    int
+	lastFailKind   UnhealthyKind
 	active         bool
 	activeID       uint64
 	nextID         uint64
@@ -422,20 +424,24 @@ func (s *Syncer) OnPeerHeard(call string, port int) {
 		s.mu.Unlock()
 		return
 	}
-	// A genuine link-heal transition requires either never having heard this peer before,
-	// or the peer having been silent for at least a cooldown period (so leftover L2 frames
-	// right after a timed-out dial don't trigger a rapid retry storm on 300-baud channels).
-	silentThreshold := s.opts.InitialBackoff
-	if silentThreshold < 5*time.Second {
-		silentThreshold = 5 * time.Second
-	}
-	// In fast unit tests (InitialBackoff < 1s), allow immediate heal triggers.
+	// A genuine link-heal transition requires the peer to have been truly silent/offline
+	// (default >= 5 minutes on real RF links; immediate in fast unit tests where InitialBackoff < 1s).
+	// On a live-but-marginal link where the peer regularly sends <RR>/ID/NODES every 20-90s,
+	// prevHeard stays recent so onPeerHeard NEVER resets exponential backoff or floods <CON REQ>s!
+	silentThreshold := 5 * time.Minute
+	minAttemptGap := s.opts.InitialBackoff
 	if s.opts.InitialBackoff < time.Second {
 		silentThreshold = 0
+		minAttemptGap = 0
 	}
 	wasSilent := prevHeard.IsZero() || now.Sub(prevHeard) >= silentThreshold
-	tooSoonAfterAttempt := !pr.lastAttemptAt.IsZero() && now.Sub(pr.lastAttemptAt) < silentThreshold
+	tooSoonAfterAttempt := !pr.lastAttemptAt.IsZero() && now.Sub(pr.lastAttemptAt) < minAttemptGap
 	if !wasSilent || tooSoonAfterAttempt {
+		s.mu.Unlock()
+		return
+	}
+	// If we've already attempted and failed recently without an actual silence outage, respect backoff.
+	if pr.consecFails > 0 && prevHeard.IsZero() && !pr.lastAttemptAt.IsZero() && now.Sub(pr.lastAttemptAt) < pr.backoff {
 		s.mu.Unlock()
 		return
 	}
@@ -641,14 +647,16 @@ func (s *Syncer) startOutbound(call string) {
 			s.mu.Unlock()
 			return
 		}
-		if isProbe {
+		if isProbe && pr.role == PeerRoleProbe {
+			succeeded := syncErr == nil || s.store.GetPeerStats(call).SyncCount > 0
 			s.mu.Unlock()
-			s.onProbeResult(call, syncErr == nil, syncErr)
+			s.onProbeResult(call, succeeded, syncErr)
 			return
 		}
 		if syncErr == nil {
 			wasUnhealthy := pr.consecFails >= s.opts.UnhealthyAfterFails
 			pr.consecFails = 0
+			pr.lastFailKind = UnhealthyNone
 			pr.backoff = s.opts.InitialBackoff
 			if wasUnhealthy && s.opts.DiscoveryMode == DiscoveryModeAuto {
 				needReconcile = true
@@ -657,14 +665,23 @@ func (s *Syncer) startOutbound(call string) {
 			// Already synced during this session before a benign linger EOF; stay idle!
 			wasUnhealthy := pr.consecFails >= s.opts.UnhealthyAfterFails
 			pr.consecFails = 0
+			pr.lastFailKind = UnhealthyNone
 			pr.backoff = s.opts.InitialBackoff
 			syncErr = nil
 			if wasUnhealthy && s.opts.DiscoveryMode == DiscoveryModeAuto {
 				needReconcile = true
 			}
 		} else {
+			prevFailKind := pr.lastFailKind
+			if errors.Is(syncErr, transport.ErrAppUnavailable) {
+				pr.lastFailKind = UnhealthyApp
+			} else {
+				pr.lastFailKind = UnhealthyRF
+			}
 			pr.consecFails++
-			if pr.consecFails == s.opts.UnhealthyAfterFails && s.opts.DiscoveryMode == DiscoveryModeAuto {
+			if s.opts.DiscoveryMode == DiscoveryModeAuto &&
+				(pr.consecFails == s.opts.UnhealthyAfterFails ||
+					(pr.consecFails > s.opts.UnhealthyAfterFails && prevFailKind != pr.lastFailKind)) {
 				needReconcile = true
 			}
 			// Exponential backoff on failed RF dial/sync so we don't hammer a dead link.
@@ -725,13 +742,22 @@ func (s *Syncer) handleInbound(conn transport.Conn) {
 		return
 	}
 
-	// Immediately pause any pending glare/retry timer for the connecting peer (matched by exact or base call)
-	// so it cannot fire while we wait for the peer's initial HELLO over slow RF links.
+	// Immediately pause any pending glare/retry timer (and cancel an in-flight outbound dial to the same peer)
+	// so it cannot keep hammering a slow half-duplex RF link while we wait for the peer's initial HELLO.
 	if hint := model.NormalizeCall(conn.PeerHint()); hint != "" {
 		hintBase := model.BaseCall(hint)
+		hasSSID := strings.Contains(hint, "-")
 		s.mu.Lock()
+		baseMatches := 0
+		for call := range s.peers {
+			if model.BaseCall(call) == hintBase {
+				baseMatches++
+			}
+		}
 		for call, pr := range s.peers {
-			if call == hint || model.BaseCall(call) == hintBase {
+			exact := call == hint
+			uniqueBase := !hasSSID && model.BaseCall(call) == hintBase && baseMatches == 1
+			if exact || model.BaseCall(call) == hintBase {
 				if pr.glareTimer != nil {
 					pr.glareTimer.Stop()
 					pr.glareTimer = nil
@@ -739,6 +765,9 @@ func (s *Syncer) handleInbound(conn transport.Conn) {
 				if pr.retryTimer != nil {
 					pr.retryTimer.Stop()
 					pr.retryTimer = nil
+				}
+				if (exact || uniqueBase) && pr.active && pr.dialing && pr.outboundCancel != nil {
+					pr.outboundCancel()
 				}
 			}
 		}
@@ -852,10 +881,17 @@ func (s *Syncer) handleInbound(conn transport.Conn) {
 			}
 		}
 		// If new local/relayed data arrived for this peer while we were responder, push it after RF teardown settles.
+		// On an errored teardown (RF disconnect/EOF), respect InitialBackoff + GlareDelay so responder and
+		// initiator never collide head-on on a marginal half-duplex link.
 		if allowPushBack && s.ctx.Err() == nil && len(s.store.LocalClock().Diff(s.store.PeerKnown(peerCall))) > 0 {
 			delay := 1500 * time.Millisecond
 			if s.opts.InitialBackoff < time.Second {
 				delay = 25 * time.Millisecond
+			} else if syncErr != nil {
+				delay = s.opts.InitialBackoff
+				if s.store.LocalNode() > peerCall && s.opts.GlareDelay > 0 {
+					delay += s.opts.GlareDelay
+				}
 			}
 			s.scheduleOutbound(peerCall, delay, false)
 		}
@@ -876,8 +912,12 @@ func (s *Syncer) handleInbound(conn transport.Conn) {
 func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerRuntime, conn transport.Conn) (int64, int64, error) {
 	var txTotal, rxTotal int64
 
-	doRound := func() (uint32, error) {
-		localHash := s.store.StateHash()
+	doRound := func() (uint32, bool, error) {
+		progressed := false
+		// Snapshot localClock + hash atomically BEFORE writing FrameHello so messages posted
+		// while FrameHello/FrameOK are in flight over slow RF are NEVER falsely marked known!
+		helloClock := s.store.LocalClock()
+		localHash := helloClock.StateHash()
 		n, err := conn.WriteFrame(ctx, wire.Frame{
 			Type: wire.FrameHello,
 			Hello: &wire.Hello{
@@ -891,7 +931,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 		}, 0)
 		txTotal += int64(n)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 
 		var resp wire.Frame
@@ -901,7 +941,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			cancel()
 			rxTotal += int64(rn)
 			if err != nil {
-				return 0, err
+				return 0, false, err
 			}
 			// If responder sent a simultaneous reverse-Hello wake-up while we were sending Hello, skip it and read the actual reply.
 			if rf.Type == wire.FrameHello {
@@ -913,28 +953,28 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 
 		switch resp.Type {
 		case wire.FrameBye:
-			return 0, errPeerBye
+			return 0, false, errPeerBye
 		case wire.FrameErr:
-			return 0, fmt.Errorf("peer error %d: %s", resp.Err.Code, resp.Err.Message)
+			return 0, false, fmt.Errorf("peer error %d: %s", resp.Err.Code, resp.Err.Message)
 		case wire.FrameOK:
 			remoteNode := model.NormalizeCall(resp.OK.Node)
 			if remoteNode == s.store.LocalNode() {
-				return 0, fmt.Errorf("refusing loopback self-sync with %s", resp.OK.Node)
+				return 0, false, fmt.Errorf("refusing loopback self-sync with %s", resp.OK.Node)
 			}
 			if remoteNode != "" && remoteNode != peer {
 				s.onRemoteIdentityLearned(peer, remoteNode, pr.cfg)
 				peer = remoteNode
 			}
 			s.setPeerNeg(pr, resp.OK.NegotiatedProto, resp.OK.NegotiatedCaps)
-			// Exact state match! Record peer_known = localClock.
-			_ = s.store.ReplacePeerKnown(peer, s.store.LocalClock())
-			return resp.OK.NegotiatedCaps, nil
+			// Exact state match against the helloClock snapshot (never current LocalClock).
+			_ = s.store.ReplacePeerKnown(peer, helloClock)
+			return resp.OK.NegotiatedCaps, false, nil
 		case wire.FrameStateVec:
 			sv := resp.StateVec
 			if sv.HasNegotiation {
 				remoteNode := model.NormalizeCall(sv.Node)
 				if remoteNode == s.store.LocalNode() {
-					return 0, fmt.Errorf("refusing loopback self-sync with %s", sv.Node)
+					return 0, false, fmt.Errorf("refusing loopback self-sync with %s", sv.Node)
 				}
 				if remoteNode != "" && remoteNode != peer {
 					s.onRemoteIdentityLearned(peer, remoteNode, pr.cfg)
@@ -957,7 +997,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			}, caps)
 			txTotal += int64(wn)
 			if err != nil {
-				return caps, err
+				return caps, progressed, err
 			}
 
 			// Phase 1: push batches A -> B (live messages first, respecting 7-day / peer sync horizon!).
@@ -970,9 +1010,10 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				}
 				batch, skipped, hasMore, err := s.store.SelectMessagesForPeer(missing, s.opts.LiveWindowSec, peerMinCreatedAt, s.opts.MaxBatchMsgs, s.opts.MaxBatchBytes)
 				if err != nil {
-					return caps, err
+					return caps, progressed, err
 				}
 				if len(skipped) > 0 {
+					progressed = true
 					for orig, rs := range skipped {
 						skippedToPeer[orig] = skippedToPeer[orig].Union(rs)
 					}
@@ -981,13 +1022,14 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				if len(batch) == 0 {
 					break
 				}
+				progressed = true
 				wn, err := conn.WriteFrame(ctx, wire.Frame{
 					Type:     wire.FrameMsgBatch,
 					MsgBatch: &wire.MsgBatch{HasMore: hasMore, Messages: batch},
 				}, caps)
 				txTotal += int64(wn)
 				if err != nil {
-					return caps, err
+					return caps, progressed, err
 				}
 
 				actx, acancel := context.WithTimeout(ctx, s.opts.ReadTimeout)
@@ -995,13 +1037,13 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				acancel()
 				rxTotal += int64(an)
 				if err != nil {
-					return caps, err
+					return caps, progressed, err
 				}
 				if ackFrame.Type == wire.FrameErr {
-					return caps, fmt.Errorf("peer error during push: %s", ackFrame.Err.Message)
+					return caps, progressed, fmt.Errorf("peer error during push: %s", ackFrame.Err.Message)
 				}
 				if ackFrame.Type != wire.FrameAck || ackFrame.Ack == nil {
-					return caps, fmt.Errorf("expected ACK, got type %d", ackFrame.Type)
+					return caps, progressed, fmt.Errorf("expected ACK, got type %d", ackFrame.Type)
 				}
 				_ = s.store.MergePeerKnown(peer, ackFrame.Ack.Accepted)
 				if !hasMore {
@@ -1010,7 +1052,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				if s.opts.BatchPause > 0 {
 					select {
 					case <-ctx.Done():
-						return caps, ctx.Err()
+						return caps, progressed, ctx.Err()
 					case <-time.After(s.opts.BatchPause):
 					}
 				}
@@ -1034,7 +1076,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			}, caps)
 			txTotal += int64(wn)
 			if err != nil {
-				return caps, err
+				return caps, progressed, err
 			}
 
 			// Phase 2: receive batches B -> A until B sends FrameOK.
@@ -1044,22 +1086,27 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				bcancel()
 				rxTotal += int64(bn)
 				if err != nil {
-					return caps, err
+					return caps, progressed, err
 				}
 				switch bf.Type {
 				case wire.FrameOK:
 					if bf.OK != nil && len(bf.OK.Skipped) > 0 {
+						progressed = true
 						_ = s.store.AddSkipped(bf.OK.Skipped)
 						_ = s.store.MergePeerKnown(peer, bf.OK.Skipped)
 					}
-					if bf.OK != nil && bf.OK.StateHash == s.store.StateHash() {
-						_ = s.store.ReplacePeerKnown(peer, s.store.LocalClock())
+					if bf.OK != nil {
+						snapClock := s.store.LocalClock()
+						if bf.OK.StateHash == snapClock.StateHash() {
+							_ = s.store.ReplacePeerKnown(peer, snapClock)
+						}
 					}
-					return caps, nil
+					return caps, progressed, nil
 				case wire.FrameMsgBatch:
+					progressed = true
 					inserted, err := s.store.InsertMessages(bf.MsgBatch.Messages)
 					if err != nil {
-						return caps, err
+						return caps, progressed, err
 					}
 					accepted := make(model.VectorClock)
 					for _, m := range bf.MsgBatch.Messages {
@@ -1076,22 +1123,22 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 					}, caps)
 					txTotal += int64(wn)
 					if err != nil {
-						return caps, err
+						return caps, progressed, err
 					}
 				case wire.FrameBye:
-					return caps, errPeerBye
+					return caps, progressed, errPeerBye
 				case wire.FrameErr:
-					return caps, fmt.Errorf("peer error during pull: %s", bf.Err.Message)
+					return caps, progressed, fmt.Errorf("peer error during pull: %s", bf.Err.Message)
 				default:
-					return caps, fmt.Errorf("unexpected frame type %d in phase 2", bf.Type)
+					return caps, progressed, fmt.Errorf("unexpected frame type %d in phase 2", bf.Type)
 				}
 			}
 		default:
-			return 0, fmt.Errorf("unexpected handshake reply type %d", resp.Type)
+			return 0, false, fmt.Errorf("unexpected handshake reply type %d", resp.Type)
 		}
 	}
 
-	caps, err := doRound()
+	caps, progressed, err := doRound()
 	if err != nil {
 		return txTotal, rxTotal, err
 	}
@@ -1099,15 +1146,25 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 	_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
 	txTotal, rxTotal = 0, 0
 
+	// If this session started as a direct-neighbor probe, confirm support immediately after the first
+	// successful sync round rather than waiting until the 15-minute linger timer expires!
+	s.mu.Lock()
+	wasProbe := pr.role == PeerRoleProbe
+	s.mu.Unlock()
+	if wasProbe {
+		s.onProbeResult(peer, true, nil)
+	}
+
 	// Warm linger loop: keep connection open briefly for live conversation bursts, then close cleanly.
 	if s.opts.LingerDuration > 0 {
 		timer := time.NewTimer(s.opts.LingerDuration)
 		defer timer.Stop()
 		for {
-			// Check immediately if new local/relayed messages arrived during the round.
-			if len(s.store.LocalClock().Diff(s.store.PeerKnown(peer))) > 0 {
+			// Check immediately if new local/relayed messages arrived during the previous round.
+			// Guard with `progressed` so we NEVER spin in a tight loop if a peer has un-syncable residual diff.
+			if progressed && len(s.store.LocalClock().Diff(s.store.PeerKnown(peer))) > 0 {
 				var rerr error
-				caps, rerr = doRound()
+				caps, progressed, rerr = doRound()
 				if rerr != nil {
 					if errors.Is(rerr, errPeerBye) {
 						return txTotal, rxTotal, nil
@@ -1151,7 +1208,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				}
 				// Responder sent a reverse-Hello wake-up (new data on responder) -> run a fresh round on this open circuit!
 				var rerr error
-				caps, rerr = doRound()
+				caps, progressed, rerr = doRound()
 				if rerr != nil {
 					if errors.Is(rerr, errPeerBye) {
 						return txTotal, rxTotal, nil
@@ -1171,7 +1228,7 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				waitCancel()
 				<-readCh
 				var rerr error
-				caps, rerr = doRound()
+				caps, progressed, rerr = doRound()
 				if rerr != nil {
 					if errors.Is(rerr, errPeerBye) {
 						return txTotal, rxTotal, nil
@@ -1222,10 +1279,11 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 		}
 		s.setPeerNeg(pr, negProto, negCaps)
 
-		localHash := s.store.StateHash()
+		localClock := s.store.LocalClock()
+		localHash := localClock.StateHash()
 		if h.StateHash == localHash {
-			// Fast-path in-sync!
-			_ = s.store.ReplacePeerKnown(peer, s.store.LocalClock())
+			// Fast-path in-sync! Record peer_known against the exact localClock snapshot whose hash matched.
+			_ = s.store.ReplacePeerKnown(peer, localClock)
 			wn, err := conn.WriteFrame(ctx, wire.Frame{
 				Type: wire.FrameOK,
 				OK: &wire.OK{
@@ -1428,11 +1486,19 @@ func (s *Syncer) runResponderSession(ctx context.Context, peer string, pr *peerR
 	}
 	wakeSent := false
 	for {
-		if !wakeSent && len(s.store.LocalClock().Diff(s.store.PeerKnown(peer))) > 0 {
-			if err := sendWakeHello(); err != nil {
-				return txTotal, rxTotal, err
+		// Only wake the initiator immediately if new data actually signaled pr.nudgeCh during the
+		// previous round — NEVER spin unconditionally on un-syncable residual diffs!
+		if !wakeSent {
+			select {
+			case <-pr.nudgeCh:
+				if len(s.store.LocalClock().Diff(s.store.PeerKnown(peer))) > 0 {
+					if err := sendWakeHello(); err != nil {
+						return txTotal, rxTotal, err
+					}
+					wakeSent = true
+				}
+			default:
 			}
-			wakeSent = true
 		}
 		rctx, cancel := context.WithTimeout(ctx, lingerWait)
 		stopWatch := make(chan struct{})

@@ -284,10 +284,14 @@ func (s *Syncer) reconcileTopology() {
 	for k, v := range s.staticSeeds {
 		staticSeeds[k] = v
 	}
-	unhealthy := make(map[string]bool)
+	unhealthy := make(map[string]UnhealthyKind)
 	for call, pr := range s.peers {
 		if pr.role != PeerRoleProbe && pr.consecFails >= s.opts.UnhealthyAfterFails {
-			unhealthy[call] = true
+			kind := pr.lastFailKind
+			if kind == UnhealthyNone {
+				kind = UnhealthyRF
+			}
+			unhealthy[call] = kind
 		}
 	}
 	s.mu.Unlock()

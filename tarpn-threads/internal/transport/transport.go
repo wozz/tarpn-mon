@@ -15,6 +15,11 @@ import (
 	"tarpn-threads/internal/wire"
 )
 
+// ErrAppUnavailable indicates the RF/LinBPQ connect to the remote node succeeded (or the RF link
+// itself is healthy), but the remote tarpn-threads application (TCHAT) is not running or rejected
+// the session. Overlay failover may still transit through that node's healthy LinBPQ router.
+var ErrAppUnavailable = errors.New("remote application unavailable")
+
 // PeerConfig describes how to reach a peer node.
 type PeerConfig struct {
 	Call          string `json:"call"`                     // canonical node callsign (e.g. "WA2M-2" or "TEST7-1")
