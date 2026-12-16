@@ -135,6 +135,7 @@ fi
 install -d -m 0755 /usr/local/bin
 install -m 0755 "$BIN_SRC" /usr/local/bin/tarpn-threads.new
 mv -f /usr/local/bin/tarpn-threads.new /usr/local/bin/tarpn-threads
+echo "    Installed: $(/usr/local/bin/tarpn-threads --version 2>/dev/null || echo tarpn-threads)"
 
 # Create config & state directories (all outside TARPN-managed paths).
 install -d -m 0755 /etc/tarpn-threads
