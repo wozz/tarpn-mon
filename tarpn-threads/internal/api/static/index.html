@@ -1459,7 +1459,7 @@
     <div class="composer">
       <div id="mainMentionMenu" class="mention-menu"></div>
       <div class="composer-row">
-        <textarea id="mainBody" rows="1" placeholder="Message TARPN... (Enter to send, Shift+Enter for newline, @ to mention)"></textarea>
+        <textarea id="mainBody" rows="1" placeholder="Message TARPN..."></textarea>
         <button class="emoji-btn" type="button" onclick="toggleEmojiPicker(event, 'mainBody')" title="Insert emoji">😀</button>
         <button class="primary" onclick="postMain()">Send</button>
       </div>
@@ -1491,7 +1491,7 @@
         <button class="subtle" onclick="clearReplyTo()">✕</button>
       </div>
       <div class="composer-row">
-        <textarea id="replyBody" rows="1" placeholder="Reply in thread... (Enter to send, Shift+Enter for newline, @ to mention)"></textarea>
+        <textarea id="replyBody" rows="1" placeholder="Reply in thread..."></textarea>
         <button class="emoji-btn" type="button" onclick="toggleEmojiPicker(event, 'replyBody')" title="Insert emoji">😀</button>
         <button class="primary" onclick="postReply()">Reply</button>
       </div>
@@ -1750,9 +1750,23 @@ let selectedRootId = null;
 let selectedThreadTitle = '';
 let selectedReplyTo = null;
 let mobileActiveTab = 'chat';
+let applyingPopstate = false;
 const mobileMql = window.matchMedia('(max-width: 768px)');
 function isMobileLayout() {
   return mobileMql.matches;
+}
+function initMobileHistory() {
+  if (!history.state || !history.state.tarpnView) {
+    try { history.replaceState({ tarpnView: 'tab', tab: mobileActiveTab }, ''); } catch {}
+  }
+}
+function pushMobileState(state) {
+  if (!isMobileLayout() || applyingPopstate) return;
+  try { history.pushState(state, ''); } catch {}
+}
+function replaceMobileState(state) {
+  if (!isMobileLayout() || applyingPopstate) return;
+  try { history.replaceState(state, ''); } catch {}
 }
 function isUsersVisible() {
   return !document.getElementById('usersPane').classList.contains('hidden') ||
@@ -1767,11 +1781,25 @@ function isPeersVisible() {
     (isMobileLayout() && mobileActiveTab === 'settings');
 }
 function setMobileTab(tab) {
+  const prevTab = mobileActiveTab;
+  const shouldPopToChat = tab === 'chat' && prevTab !== 'chat' && isMobileLayout() && !applyingPopstate &&
+    history.state && history.state.tarpnView === 'tab' && history.state.tab !== 'chat';
   mobileActiveTab = tab;
   document.body.dataset.mobileTab = tab;
   closeEmojiPicker();
   for (const btn of document.querySelectorAll('#mobileTabBar .mobile-tab')) {
     btn.classList.toggle('active', btn.dataset.tab === tab);
+  }
+  if (isMobileLayout() && !applyingPopstate && tab !== prevTab) {
+    if (shouldPopToChat) {
+      history.back();
+    } else if (tab !== 'chat') {
+      if (history.state && history.state.tarpnView === 'tab' && history.state.tab !== 'chat') {
+        replaceMobileState({ tarpnView: 'tab', tab });
+      } else {
+        pushMobileState({ tarpnView: 'tab', tab });
+      }
+    }
   }
   if (tab === 'threads') {
     loadActiveThreads();
@@ -1911,10 +1939,18 @@ function applyUserColor(call, hex, rerenderUsers = false) {
 }
 function openHelpModal() {
   closeEmojiPicker();
-  document.getElementById('helpModal').classList.add('open');
+  const modal = document.getElementById('helpModal');
+  const alreadyOpen = modal.classList.contains('open');
+  modal.classList.add('open');
+  if (!alreadyOpen) {
+    pushMobileState({ tarpnView: 'modal', modal: 'help', tab: mobileActiveTab, rootId: selectedRootId });
+  }
 }
 function closeHelpModal() {
+  const shouldPop = isMobileLayout() && !applyingPopstate &&
+    history.state && history.state.tarpnView === 'modal' && history.state.modal === 'help';
   document.getElementById('helpModal').classList.remove('open');
+  if (shouldPop) history.back();
 }
 function fmtId(id) {
   return `${id.node}:${id.epoch.toString(16).padStart(4, '0')}:${id.seq}`;
@@ -2065,19 +2101,36 @@ function openRawModal(idStr, preferRaw = false) {
     .join('');
   document.getElementById('rawBodyPre').textContent = m.body || '';
   document.getElementById('rawJsonPre').textContent = JSON.stringify(m, null, 2);
-  document.getElementById('rawModal').classList.add('open');
+  const modal = document.getElementById('rawModal');
+  const alreadyOpen = modal.classList.contains('open');
+  modal.classList.add('open');
+  if (!alreadyOpen) {
+    const parentModal = document.getElementById('rawLogModal').classList.contains('open') ? 'rawLog' : null;
+    pushMobileState({ tarpnView: 'modal', modal: 'raw', parentModal, tab: mobileActiveTab, rootId: selectedRootId });
+  }
 }
 function closeRawModal() {
+  const shouldPop = isMobileLayout() && !applyingPopstate &&
+    history.state && history.state.tarpnView === 'modal' && history.state.modal === 'raw';
   document.getElementById('rawModal').classList.remove('open');
+  if (shouldPop) history.back();
 }
 
 async function openRawLogModal() {
   closeEmojiPicker();
-  document.getElementById('rawLogModal').classList.add('open');
+  const modal = document.getElementById('rawLogModal');
+  const alreadyOpen = modal.classList.contains('open');
+  modal.classList.add('open');
+  if (!alreadyOpen) {
+    pushMobileState({ tarpnView: 'modal', modal: 'rawLog', tab: mobileActiveTab, rootId: selectedRootId });
+  }
   await loadRawLog();
 }
 function closeRawLogModal() {
+  const shouldPop = isMobileLayout() && !applyingPopstate &&
+    history.state && history.state.tarpnView === 'modal' && history.state.modal === 'rawLog';
   document.getElementById('rawLogModal').classList.remove('open');
+  if (shouldPop) history.back();
 }
 async function loadRawLog() {
   const data = await fetch('/api/raw?limit=500').then(r => r.json());
@@ -2882,11 +2935,20 @@ async function loadThreads(forceScroll = false) {
 }
 
 async function openThread(idStr, focusReply = false) {
+  const pane = document.getElementById('threadPane');
+  const wasOpen = !pane.classList.contains('hidden');
   selectedRootId = idStr;
   selectedReplyTo = null;
   cancelEditTitle();
   clearReplyTo();
-  document.getElementById('threadPane').classList.remove('hidden');
+  pane.classList.remove('hidden');
+  if (isMobileLayout() && !applyingPopstate) {
+    if (wasOpen && history.state && history.state.tarpnView === 'thread') {
+      replaceMobileState({ tarpnView: 'thread', rootId: idStr, tab: mobileActiveTab });
+    } else {
+      pushMobileState({ tarpnView: 'thread', rootId: idStr, tab: mobileActiveTab });
+    }
+  }
   await refreshOpenThread(true);
   await loadThreads(false);
   if (focusReply) document.getElementById('replyBody').focus();
@@ -3029,10 +3091,16 @@ function clearReplyTo() {
   selectedReplyTo = null;
   document.getElementById('replyToBanner').classList.remove('open');
 }
-function closeThread() {
+function closeThreadInternal() {
   selectedRootId = null;
   document.getElementById('threadPane').classList.add('hidden');
   loadThreads(false);
+}
+function closeThread() {
+  const shouldPop = isMobileLayout() && !applyingPopstate &&
+    history.state && history.state.tarpnView === 'thread';
+  closeThreadInternal();
+  if (shouldPop) history.back();
 }
 
 async function postMain() {
@@ -3283,6 +3351,82 @@ function attachMobileRowTap(listEl) {
 }
 attachMobileRowTap(document.getElementById('threadList'));
 attachMobileRowTap(document.getElementById('replyList'));
+
+// Native iOS Safari / Android back-swipe & Back button navigation via History API (mobile only).
+window.addEventListener('popstate', ev => {
+  if (!isMobileLayout()) return;
+  const st = (ev.state && ev.state.tarpnView) ? ev.state : { tarpnView: 'tab', tab: 'chat' };
+  applyingPopstate = true;
+  try {
+    closeEmojiPicker();
+    const wantModal = st.tarpnView === 'modal' ? st.modal : null;
+    const wantParentModal = st.tarpnView === 'modal' ? st.parentModal : null;
+    if (wantModal !== 'raw') {
+      document.getElementById('rawModal').classList.remove('open');
+    }
+    if (wantModal !== 'rawLog' && wantParentModal !== 'rawLog') {
+      document.getElementById('rawLogModal').classList.remove('open');
+    }
+    if (wantModal !== 'help') {
+      document.getElementById('helpModal').classList.remove('open');
+    }
+
+    const wantRootId = st.rootId || null;
+    if (st.tarpnView === 'thread' && wantRootId) {
+      if (selectedRootId !== wantRootId || document.getElementById('threadPane').classList.contains('hidden')) {
+        openThread(wantRootId, false);
+      }
+    } else if (st.tarpnView !== 'modal' || !wantRootId) {
+      if (selectedRootId || !document.getElementById('threadPane').classList.contains('hidden')) {
+        closeThreadInternal();
+      }
+    }
+
+    const targetTab = st.tab || 'chat';
+    if (mobileActiveTab !== targetTab) {
+      setMobileTab(targetTab);
+    }
+  } finally {
+    applyingPopstate = false;
+  }
+});
+
+// In-app left-side horizontal swipe-right inside Thread overlay to go back smoothly.
+(function attachThreadSwipeBack() {
+  const pane = document.getElementById('threadPane');
+  if (!pane) return;
+  let sx = 0, sy = 0, tracking = false;
+  pane.addEventListener('touchstart', e => {
+    if (!isMobileLayout() || pane.classList.contains('hidden') || e.touches.length !== 1) {
+      tracking = false;
+      return;
+    }
+    if (e.target.closest('pre, input, textarea')) {
+      tracking = false;
+      return;
+    }
+    const t = e.touches[0];
+    if (t.clientX <= 70) {
+      sx = t.clientX;
+      sy = t.clientY;
+      tracking = true;
+    } else {
+      tracking = false;
+    }
+  }, { passive: true });
+  pane.addEventListener('touchend', e => {
+    if (!tracking || !e.changedTouches.length) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sx;
+    const dy = Math.abs(t.clientY - sy);
+    if (dx > 70 && dy < 50 && dx > dy * 1.8) {
+      closeThread();
+    }
+  }, { passive: true });
+})();
+
+initMobileHistory();
 document.getElementById('threadTitleInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); saveThreadTitle(); }
   if (e.key === 'Escape') { e.preventDefault(); cancelEditTitle(); }
