@@ -27,8 +27,8 @@ type LinBPQConfig struct {
 	User           string        `json:"user"`                       // LinBPQ telnet login user
 	Password       string        `json:"password"`                   // LinBPQ telnet password (stock TARPN: "p")
 	NumPorts       int           `json:"num_ports"`                  // number of RF ports to monitor (default 12)
-	DialTimeoutSec int           `json:"dial_timeout_sec,omitempty"` // RF connect timeout in seconds (default 180s; > LinBPQ 120s L4 t/o)
-	CmdTimeoutSec  int           `json:"cmd_timeout_sec,omitempty"`  // TCHAT command wait timeout in seconds (default 180s)
+	DialTimeoutSec int           `json:"dial_timeout_sec,omitempty"` // RF connect timeout in seconds (default 360s; >= LinBPQ 120s L4 t/o x3)
+	CmdTimeoutSec  int           `json:"cmd_timeout_sec,omitempty"`  // TCHAT command wait timeout in seconds (default 240s)
 	DialTimeout    time.Duration `json:"-"`
 	CmdTimeout     time.Duration `json:"-"`
 }
@@ -50,17 +50,18 @@ func (c LinBPQConfig) withDefaults() LinBPQConfig {
 		if c.DialTimeoutSec > 0 {
 			c.DialTimeout = time.Duration(c.DialTimeoutSec) * time.Second
 		} else {
-			// Exceed LinBPQ's 120s NET/ROM connect timeout so LinBPQ returns a clean failure
-			// instead of us hanging up mid-connect and creating zombie CON ACK / RESET storms on 300-600b links.
-			c.DialTimeout = 180 * time.Second
+			// Match LinBPQ's full NET/ROM L4 connect lifecycle (t/o 120 x 3 retries = 360s)
+			// so LinBPQ returns a clean failure instead of us hanging up mid-connect and
+			// creating orphaned late CON ACK / RESET storms on flaky 300-600b links.
+			c.DialTimeout = 360 * time.Second
 		}
 	}
 	if c.CmdTimeout == 0 {
 		if c.CmdTimeoutSec > 0 {
 			c.CmdTimeout = time.Duration(c.CmdTimeoutSec) * time.Second
 		} else {
-			// Survive 12+ FRACK=12.5s retries on marginal 300-600 baud links when invoking TCHAT.
-			c.CmdTimeout = 180 * time.Second
+			// Survive up to 20 FRACK retries (~210s) on marginal 300-600 baud links when invoking TCHAT.
+			c.CmdTimeout = 240 * time.Second
 		}
 	}
 	return c

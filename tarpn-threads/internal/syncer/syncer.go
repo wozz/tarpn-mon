@@ -68,7 +68,7 @@ func DefaultOptions() Options {
 		GlareDelay:             15 * time.Second,
 		InitialBackoff:         30 * time.Second,
 		MaxBackoff:             15 * time.Minute,
-		ReadTimeout:            180 * time.Second,
+		ReadTimeout:            240 * time.Second,
 		LiveWindowSec:          1800,
 		SyncMaxAgeSec:          7 * 24 * 3600,
 		InitialSyncLookbackSec: 0,
