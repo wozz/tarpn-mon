@@ -6,7 +6,7 @@ Store-and-forward, threaded packet chat designed for slow, intermittent 300–96
 * **Store-and-forward** — network partitions never split chat; backlogs converge automatically when links heal using compact range-set anti-entropy, bounded by a **7-day RF sync horizon** (`sync.sync_max_age_sec`, default `604800`) and **since-install** default for brand-new nodes (`sync.initial_sync_lookback_sec`, default `0`) while keeping full local history on disk and always syncing latest display names & topology.
 * **Minimal on-air traffic** — **0 bytes/sec idle RF traffic**, preset-dictionary DEFLATE + Base91 wire framing, loop/diamond deduplication, live-over-backlog priority.
 * **Automatic peer discovery & least-hop overlay routing** (with an explicit **static routing mode** when operators prefer hand-edited peers).
-* **Slack-style threading + multi-user/bot support** — one-level threads, specific-message `reply_to`, post-hoc thread titles, display names, dual timestamps (`delayed by`), `{ } Raw` message inspector, `@` mentions (including `WA2M-BOT` style handles), and an HTTP/WebSocket API.
+* **Slack-style threading + multi-user/bot support** — one-level threads, specific-message `reply_to`, post-hoc thread titles, message editing, display names, dual timestamps (`delayed by`), `{ } Raw` message & `Raw Log` inspectors, active-threads sidebar & off-screen reply alerts, `@` mentions (including `WA2M-BOT` style handles), offline emoji picker, local color overrides, and an HTTP/WebSocket API. See [docs/HELP.md](docs/HELP.md) for the full user & operator guide.
 
 ---
 
@@ -35,20 +35,35 @@ Stock TARPN already defines `APPLICATION 12,TCHAT,C 32 HOST 2 S` and maps `tchat
    ```
    The installer auto-reads your callsign and operator login from `/home/pi/node.ini`, starts `tarpn-threads.service`, and prints the Web UI URL (`http://<pi-ip>:8514`).
 
-### Option B — Online Install
+### Option B — Online Install / Upgrade
 ```bash
-curl -fsSL https://tarpn-terminal.s3.us-east-1.amazonaws.com/latest/scripts/install-threads.sh | sudo bash
+curl -sSL https://static.gapkt.net/install-threads.sh | sudo bash
+```
+Re-running the same command upgrades the binary while preserving `/etc/tarpn-threads/config.json` and `/var/lib/tarpn-threads/threads.db`.
+
+To pass options when piping to `bash`, use `-s --`:
+```bash
+curl -sSL https://static.gapkt.net/install-threads.sh | sudo bash -s -- --peer WA2M-2
 ```
 Useful flags for `install.sh`:
 * `--peer WA2M-2` — add a bootstrap/seed peer (repeatable)
 * `--static` — disable auto-discovery/pruning and use hand-edited static peers only
 * `--http-addr :8514` — change the Web UI port
+* `--version threads-v0.1.7` — pin a specific release instead of `latest`
 * `--binary /path/to/tarpn-threads` — use a locally built binary
 
 ### Uninstalling (Stock TARPN)
+The online installer does not leave a local uninstall script on the Pi; run it directly from the release bucket (or from the unpacked offline tarball):
 ```bash
-sudo ./uninstall.sh          # removes binary, service, and bridge shim; keeps config & DB
-sudo ./uninstall.sh --purge  # also removes /etc/tarpn-threads and /var/lib/tarpn-threads
+# Online — remove binary, systemd service, and /usr/tarpn/sbin/tchat bridge shim (keeps config & DB):
+curl -sSL https://static.gapkt.net/latest/scripts/uninstall-threads.sh | sudo bash
+
+# Online — full purge (also removes /etc/tarpn-threads and /var/lib/tarpn-threads):
+curl -sSL https://static.gapkt.net/latest/scripts/uninstall-threads.sh | sudo bash -s -- --purge
+
+# From an unpacked offline tarball:
+sudo ./uninstall.sh
+sudo ./uninstall.sh --purge
 ```
 
 ---

@@ -2,10 +2,11 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"net"
 	"sort"
-	"strings"
 	"time"
 
 	"tarpn-threads/internal/model"
@@ -314,9 +315,14 @@ func (s *Syncer) reconcileTopology() {
 	}
 
 	// 2. Persisted known_peers from SQLite (manual, inbound, nodes, gossip, probe).
+	advDial := model.NormalizeCall(s.opts.AdvertiseDialCall)
+	var selfPurge []string
 	if recs, err := s.store.ListKnownPeers(); err == nil {
 		for _, r := range recs {
-			if r.PeerNode == localNode {
+			if r.PeerNode == localNode || (advDial != "" && model.NormalizeCall(r.DialCall) == advDial) {
+				_ = s.store.DeleteKnownPeer(r.PeerNode)
+				selfPurge = append(selfPurge, r.PeerNode)
+				s.log.Info("removed self-referencing peer from known_peers", "peer", r.PeerNode, "dial", r.DialCall)
 				continue
 			}
 			if r.NotSupportedUntil > now && r.Source == "unsupported" {
@@ -374,14 +380,20 @@ func (s *Syncer) reconcileTopology() {
 	// 4. LinBPQ NODES routable SSID discovery (e.g. WA2M-5 / TEST7-5) — 0 RF TX!
 	if s.opts.DiscoverSSID > 0 {
 		for _, ne := range topo.Nodes {
-			if !MatchesDiscoverSSID(ne, localNode, s.opts.DiscoverSSID, s.opts.DiscoverAliasPrefix) {
+			if !MatchesDiscoverSSID(ne, localNode, advDial, s.opts.DiscoverSSID, s.opts.DiscoverAliasPrefix) {
 				continue
 			}
 			if s.store.IsPeerUnsupported(ne.Call, now) {
 				continue
 			}
-			canonical := ResolveCanonicalNodeForSSID(ne.Call, topo.Nodes, s.opts.DiscoverSSID)
+			canonical := ResolveCanonicalNodeForSSID(ne, topo.Nodes, s.opts.DiscoverSSID)
 			if canonical == localNode {
+				continue
+			}
+			// Extra guard against reflected self-SSID when advertise_dial_call wasn't configured:
+			// if the discovered -5 shares our base callsign, require a distinct remote parent node
+			// in NODES rather than falling back to the -5 itself.
+			if model.BaseCall(ne.Call) == model.BaseCall(localNode) && canonical == model.NormalizeCall(ne.Call) {
 				continue
 			}
 			if s.store.IsPeerUnsupported(canonical, now) {
@@ -422,6 +434,22 @@ func (s *Syncer) reconcileTopology() {
 	var toSchedule []dialTask
 
 	s.mu.Lock()
+	for _, call := range selfPurge {
+		if pr, ok := s.peers[call]; ok {
+			if pr.retryTimer != nil {
+				pr.retryTimer.Stop()
+				pr.retryTimer = nil
+			}
+			if pr.glareTimer != nil {
+				pr.glareTimer.Stop()
+				pr.glareTimer = nil
+			}
+			if pr.outboundCancel != nil {
+				pr.outboundCancel()
+			}
+			delete(s.peers, call)
+		}
+	}
 	for call, dec := range plan {
 		pr, exists := s.peers[call]
 		if !exists {
@@ -554,7 +582,7 @@ func (s *Syncer) discoveryDialDelay(call string, dec OverlayDecision) time.Durat
 	return delay
 }
 
-func (s *Syncer) onProbeResult(call string, succeeded bool, dialErr error) {
+func (s *Syncer) onProbeResult(call string, succeeded bool, dialSucceeded bool, probeErr error) {
 	now := time.Now().Unix()
 	if succeeded {
 		_ = s.store.UpsertKnownPeer(store.KnownPeerRecord{
@@ -572,14 +600,28 @@ func (s *Syncer) onProbeResult(call string, succeeded bool, dialErr error) {
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
-	// If the RF link itself failed/timed out before reaching the node, retry sooner than a confirmed non-TCHAT node.
-	if dialErr != nil && !strings.Contains(strings.ToLower(dialErr.Error()), "invoke tchat") {
-		if ttl > 15*time.Minute {
-			ttl = 15 * time.Minute
+	// Only shorten the negative cache TTL to 15m if the RF link itself failed/timed out before
+	// confirming whether the remote node speaks tarpn-threads.
+	// If LinBPQ explicitly rejected TCHAT (ErrAppUnavailable) OR TCHAT connected and closed cleanly
+	// with EOF / non-Threads output (stock TARPN without tarpn-threads), keep the full 24h TTL!
+	rfTransient := false
+	if !dialSucceeded {
+		if !errors.Is(probeErr, transport.ErrAppUnavailable) {
+			rfTransient = true
+		}
+	} else if probeErr != nil {
+		var netErr net.Error
+		if errors.Is(probeErr, context.DeadlineExceeded) ||
+			errors.Is(probeErr, context.Canceled) ||
+			(errors.As(probeErr, &netErr) && netErr.Timeout()) {
+			rfTransient = true
 		}
 	}
+	if rfTransient && ttl > 15*time.Minute {
+		ttl = 15 * time.Minute
+	}
 	_ = s.store.MarkPeerUnsupported(call, now+int64(ttl.Seconds()))
-	s.log.Info("direct RF neighbor does not support tarpn-threads; cached negative result", "neighbor", call, "ttl", ttl, "err", dialErr)
+	s.log.Info("direct RF neighbor does not support tarpn-threads; cached negative result", "neighbor", call, "ttl", ttl, "err", probeErr)
 
 	s.mu.Lock()
 	if pr, ok := s.peers[call]; ok && pr.role == PeerRoleProbe && !pr.active {

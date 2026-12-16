@@ -621,6 +621,7 @@ func (s *Syncer) startOutbound(call string) {
 
 	var txBytes, rxBytes int64
 	var syncErr error
+	var dialSucceeded bool
 
 	// Always check if new data arrived for this peer while the session was closing.
 	defer func() {
@@ -650,7 +651,7 @@ func (s *Syncer) startOutbound(call string) {
 		if isProbe && pr.role == PeerRoleProbe {
 			succeeded := syncErr == nil || s.store.GetPeerStats(call).SyncCount > 0
 			s.mu.Unlock()
-			s.onProbeResult(call, succeeded, syncErr)
+			s.onProbeResult(call, succeeded, dialSucceeded, syncErr)
 			return
 		}
 		if syncErr == nil {
@@ -727,6 +728,7 @@ func (s *Syncer) startOutbound(call string) {
 		s.log.Debug("outbound dial failed", "peer", call, "err", err)
 		return
 	}
+	dialSucceeded = true
 	defer conn.Close()
 
 	txBytes, rxBytes, syncErr = s.runInitiatorSession(sessCtx, call, pr, conn)
@@ -959,6 +961,10 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 		case wire.FrameOK:
 			remoteNode := model.NormalizeCall(resp.OK.Node)
 			if remoteNode == s.store.LocalNode() {
+				if s.opts.DiscoveryMode == DiscoveryModeAuto {
+					_ = s.store.DeleteKnownPeer(peer)
+					go s.reconcileTopology()
+				}
 				return 0, false, fmt.Errorf("refusing loopback self-sync with %s", resp.OK.Node)
 			}
 			if remoteNode != "" && remoteNode != peer {
@@ -974,6 +980,10 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 			if sv.HasNegotiation {
 				remoteNode := model.NormalizeCall(sv.Node)
 				if remoteNode == s.store.LocalNode() {
+					if s.opts.DiscoveryMode == DiscoveryModeAuto {
+						_ = s.store.DeleteKnownPeer(peer)
+						go s.reconcileTopology()
+					}
 					return 0, false, fmt.Errorf("refusing loopback self-sync with %s", sv.Node)
 				}
 				if remoteNode != "" && remoteNode != peer {
@@ -1152,13 +1162,14 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 	wasProbe := pr.role == PeerRoleProbe
 	s.mu.Unlock()
 	if wasProbe {
-		s.onProbeResult(peer, true, nil)
+		s.onProbeResult(peer, true, true, nil)
 	}
 
 	// Warm linger loop: keep connection open briefly for live conversation bursts, then close cleanly.
 	if s.opts.LingerDuration > 0 {
 		timer := time.NewTimer(s.opts.LingerDuration)
 		defer timer.Stop()
+		zeroProgWakes := 0
 		for {
 			// Check immediately if new local/relayed messages arrived during the previous round.
 			// Guard with `progressed` so we NEVER spin in a tight loop if a peer has un-syncable residual diff.
@@ -1217,6 +1228,19 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				}
 				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
 				txTotal, rxTotal = 0, 0
+				if !progressed {
+					zeroProgWakes++
+					if zeroProgWakes >= 2 {
+						s.log.Warn("closing linger session after repeated zero-progress wakeups from peer", "peer", peer)
+						byeCtx, byeCancel := context.WithTimeout(ctx, 3*time.Second)
+						wn, _ := conn.WriteFrame(byeCtx, wire.Frame{Type: wire.FrameBye, Bye: &wire.Bye{}}, caps)
+						byeCancel()
+						txTotal += int64(wn)
+						return txTotal, rxTotal, nil
+					}
+				} else {
+					zeroProgWakes = 0
+				}
 				if !timer.Stop() {
 					select {
 					case <-timer.C:
@@ -1237,6 +1261,9 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 				}
 				_ = s.store.RecordPeerTraffic(peer, txTotal, rxTotal, true, "")
 				txTotal, rxTotal = 0, 0
+				if progressed {
+					zeroProgWakes = 0
+				}
 				if !timer.Stop() {
 					select {
 					case <-timer.C:

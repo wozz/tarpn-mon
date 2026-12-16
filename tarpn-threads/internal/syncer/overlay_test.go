@@ -2,6 +2,8 @@ package syncer
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -575,12 +577,124 @@ func TestComputeOverlayPlanDiamondAlternatePathAndSameBaseCall(t *testing.T) {
 	}
 
 	// Same-ham multi-node SSID check: N2IRZ-2 should ignore its own local N2IRZ-5 (Via=="")
-	// but still allow discovering a remote N2IRZ-5 reached via another node (Via=="N2IRZ-3").
-	if MatchesDiscoverSSID(transport.NodeEntry{Call: "N2IRZ-5", Via: ""}, "N2IRZ-2", 5, "") {
+	// and WA2M-2 MUST ignore its own reflected WA2M-5 (even with Via=="N2IRZ-2"),
+	// while N2IRZ-2 (not advertising N2IRZ-5) can still discover remote N2IRZ-5 via N2IRZ-3.
+	if MatchesDiscoverSSID(transport.NodeEntry{Call: "N2IRZ-5", Via: ""}, "N2IRZ-2", "", 5, "") {
 		t.Fatalf("expected local N2IRZ-5 (empty Via) to be ignored as self")
 	}
-	if !MatchesDiscoverSSID(transport.NodeEntry{Call: "N2IRZ-5", Via: "N2IRZ-3"}, "N2IRZ-2", 5, "") {
+	if MatchesDiscoverSSID(transport.NodeEntry{Call: "WA2M-5", Alias: "THWA2M", Via: "N2IRZ-2"}, "WA2M-2", "WA2M-5", 5, "") {
+		t.Fatalf("expected reflected own advertise_dial_call WA2M-5 to be ignored as self")
+	}
+	if !MatchesDiscoverSSID(transport.NodeEntry{Call: "N2IRZ-5", Alias: "THN2IRZ", Via: "N2IRZ-3"}, "N2IRZ-2", "", 5, "") {
 		t.Fatalf("expected remote N2IRZ-5 via N2IRZ-3 to be discoverable")
+	}
+
+	// ResolveCanonicalNodeForSSID must NEVER map a remote/reflected -5 to local BBS (-1) or PIUSER (-0).
+	bb8Nodes := []transport.NodeEntry{
+		{Call: "WA2M-1", Alias: "BBS", Via: ""},
+		{Call: "WA2M", Alias: "PIUSER", Via: ""},
+		{Call: "WA2M-5", Alias: "THWA2M", Via: "N2IRZ-2", Port: 2, Quality: 156},
+	}
+	if got := ResolveCanonicalNodeForSSID(bb8Nodes[2], bb8Nodes, 5); got != "WA2M-5" {
+		t.Fatalf("expected WA2M-5 NOT to resolve to local BBS WA2M-1, got %s", got)
+	}
+	// Remote N2IRZ-5 via N2IRZ-3 should resolve to N2IRZ-3 even if a local BBS N2IRZ-1 exists.
+	donNodes := []transport.NodeEntry{
+		{Call: "N2IRZ-1", Alias: "BBS", Via: ""},
+		{Call: "N2IRZ-3", Alias: "SHED", Via: "N2IRZ-3", Port: 1, Quality: 200},
+		{Call: "N2IRZ-5", Alias: "THN2IRZ", Via: "N2IRZ-3", Port: 1, Quality: 180},
+	}
+	if got := ResolveCanonicalNodeForSSID(donNodes[2], donNodes, 5); got != "N2IRZ-3" {
+		t.Fatalf("expected N2IRZ-5 via N2IRZ-3 to resolve to N2IRZ-3, got %s", got)
+	}
+	// Testnet TEST7-5 via TEST6-1 should still resolve to TEST7-1 (non-BBS remote node).
+	testNodes := []transport.NodeEntry{
+		{Call: "TEST7-1", Alias: "TEST7", Via: "TEST6-1", Port: 1, Quality: 170},
+		{Call: "TEST7-5", Alias: "THTEST7", Via: "TEST6-1", Port: 1, Quality: 170},
+	}
+	if got := ResolveCanonicalNodeForSSID(testNodes[1], testNodes, 5); got != "TEST7-1" {
+		t.Fatalf("expected TEST7-5 to resolve to TEST7-1, got %s", got)
+	}
+}
+
+func TestReflectedSelfSSIDPurgedAndNeverMappedToBBS(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "bb8.db"), "WA2M-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Pre-seed the exact bogus known_peers row from the reflected-SSID bug.
+	if err := st.UpsertKnownPeer(store.KnownPeerRecord{
+		PeerNode:      "WA2M-1",
+		DialCall:      "WA2M-5",
+		DirectConnect: true,
+		Command:       "TCHAT",
+		Source:        "nodes",
+		AddedAt:       time.Now().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	net := transport.NewMemNetwork()
+	net.SetTopology("WA2M-2", transport.TopologySnapshot{
+		Routes: []transport.RouteEntry{{Call: "N2IRZ-2", Port: 2, Quality: 200}},
+		Nodes: []transport.NodeEntry{
+			{Call: "WA2M-1", Alias: "BBS"},
+			{Call: "WA2M", Alias: "PIUSER"},
+			{Call: "WA2M-5", Alias: "THWA2M", Via: "N2IRZ-2", Port: 2, Quality: 156},
+			{Call: "N2IRZ-2", Alias: "DON", Via: "N2IRZ-2", Port: 2, Quality: 200},
+		},
+	})
+
+	sy := New(st, net.NodeTransport("WA2M-2"), nil, Options{
+		DiscoveryMode:        DiscoveryModeAuto,
+		AdvertiseDialCall:    "WA2M-5",
+		AdvertiseDirect:      true,
+		DiscoverSSID:         5,
+		ProbeDirectNeighbors: boolPtr(false),
+		TopologyInterval:     100 * time.Millisecond,
+		InitialBackoff:       100 * time.Millisecond,
+		SyncOnStartup:        false,
+	}, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := sy.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer sy.Stop()
+
+	time.Sleep(250 * time.Millisecond)
+
+	for _, p := range sy.Status() {
+		if p.Call == "WA2M-1" || p.Call == "WA2M-5" || p.DialCall == "WA2M-5" {
+			t.Fatalf("expected bogus self-peer WA2M-1/WA2M-5 to be purged, still present: %+v", p)
+		}
+	}
+	recs, _ := st.ListKnownPeers()
+	for _, r := range recs {
+		if r.PeerNode == "WA2M-1" || r.DialCall == "WA2M-5" {
+			t.Fatalf("expected WA2M-1 to be deleted from known_peers DB, still present: %+v", r)
+		}
+	}
+
+	// Also verify probe negative-cache TTL: dialSucceeded+EOF caches full 24h, RF dial timeout caches 15m.
+	sy.opts.NegativeCacheTTL = 24 * time.Hour
+	before := time.Now().Unix()
+	sy.onProbeResult("KO4QJF-2", false, true, io.EOF)
+	sy.onProbeResult("NF4L-2", false, false, fmt.Errorf("connect to NF4L-2 timed out"))
+	recs, _ = st.ListKnownPeers()
+	ttlByPeer := make(map[string]int64)
+	for _, r := range recs {
+		ttlByPeer[r.PeerNode] = r.NotSupportedUntil - before
+	}
+	if ttlByPeer["KO4QJF-2"] < 23*3600 {
+		t.Fatalf("expected dialSucceeded+EOF stock neighbor to be negative-cached for ~24h, got %ds", ttlByPeer["KO4QJF-2"])
+	}
+	if ttlByPeer["NF4L-2"] <= 0 || ttlByPeer["NF4L-2"] > 20*60 {
+		t.Fatalf("expected RF dial timeout neighbor to be negative-cached for ~15m, got %ds", ttlByPeer["NF4L-2"])
 	}
 }
 

@@ -394,34 +394,58 @@ func ComputeOverlayPlan(
 	return out
 }
 
+func isAppAlias(alias string) bool {
+	switch strings.ToUpper(strings.TrimSpace(alias)) {
+	case "BBS", "PIUSER", "RMS", "CHAT", "TCHAT", "PERF":
+		return true
+	}
+	return false
+}
+
 // ResolveCanonicalNodeForSSID attempts to map a discovered application SSID (e.g. "TEST7-5" or "WA2M-5")
 // to its parent node callsign (e.g. "TEST7-1" or "WA2M-2") using the local NODES table.
-// Falls back to appCall itself if no matching parent node entry is present yet.
-func ResolveCanonicalNodeForSSID(appCall string, nodes []transport.NodeEntry, discoverSSID int) string {
-	appCall = model.NormalizeCall(appCall)
+// Falls back to appEntry.Call itself if no matching parent node entry is present yet.
+func ResolveCanonicalNodeForSSID(appEntry transport.NodeEntry, nodes []transport.NodeEntry, discoverSSID int) string {
+	appCall := model.NormalizeCall(appEntry.Call)
+	appVia := model.NormalizeCall(appEntry.Via)
 	base := model.BaseCall(appCall)
 	if base == "" {
 		return appCall
 	}
 
 	var best string
-	bestRank := 999
+	bestRank := 9999
 	for _, n := range nodes {
 		c := model.NormalizeCall(n.Call)
 		if c == "" || c == appCall || model.BaseCall(c) != base {
 			continue
 		}
+		if isAppAlias(n.Alias) {
+			continue // skip application entries like BBS, PIUSER, RMS, CHAT
+		}
+		nVia := model.NormalizeCall(n.Via)
+		// If the discovered -5 SSID is a remote route (appVia != ""), never map it to a local-only
+		// application entry (nVia == "") on our own LinBPQ (e.g. BBS:WA2M-1 or PIUSER:WA2M).
+		if appVia != "" && nVia == "" {
+			continue
+		}
 		ssid := callSSID(c)
-		if ssid == discoverSSID || ssid == 9 || ssid == 11 {
-			continue // skip threads SSID, legacy chat (-9), and perf (-11)
+		if ssid == discoverSSID || ssid == 9 || ssid == 10 || ssid == 11 {
+			continue // skip threads SSID, legacy chat (-9), RMS (-10), and perf (-11)
 		}
 		rank := 50 + ssid
 		if ssid == 2 {
 			rank = 1 // TARPN standard node SSID (-2)
+		} else if ssid >= 3 && ssid <= 15 {
+			rank = 2 + ssid // secondary TARPN nodes (e.g. N2IRZ-3)
 		} else if ssid == 1 {
-			rank = 2 // common testnet / alternate node SSID (-1)
+			rank = 30 // alternate/testnet node SSID (-1, when alias is not BBS)
 		} else if ssid == 0 {
-			rank = 10
+			rank = 40
+		}
+		// Prefer a candidate node reached via the same NetROM next-hop as the -5 entry.
+		if appVia != "" && nVia != appVia {
+			rank += 100
 		}
 		if rank < bestRank {
 			bestRank = rank
@@ -453,13 +477,19 @@ func callSSID(call string) int {
 
 // MatchesDiscoverSSID checks whether a NODES entry matches the configured Threads discovery SSID
 // and optional alias prefix.
-func MatchesDiscoverSSID(entry transport.NodeEntry, localNode string, discoverSSID int, aliasPrefix string) bool {
+func MatchesDiscoverSSID(entry transport.NodeEntry, localNode, advertiseDialCall string, discoverSSID int, aliasPrefix string) bool {
 	if discoverSSID <= 0 {
 		return false
 	}
 	c := model.NormalizeCall(entry.Call)
 	local := model.NormalizeCall(localNode)
+	adv := model.NormalizeCall(advertiseDialCall)
 	if c == "" || c == local {
+		return false
+	}
+	// Never discover our own advertised application SSID (e.g. WA2M-5), even if a neighbor
+	// reflects it back to us in a NetROM NODES broadcast!
+	if adv != "" && c == adv {
 		return false
 	}
 	// Ignore our own local application SSID (same base callsign with no remote next-hop or via self),
