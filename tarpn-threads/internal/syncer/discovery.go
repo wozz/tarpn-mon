@@ -314,14 +314,55 @@ func (s *Syncer) reconcileTopology() {
 		}
 	}
 
-	// 2. Persisted known_peers from SQLite (manual, inbound, nodes, gossip, probe).
+	// Load in-band KindNodeAnnounce gossip records up front so we can resolve and deduplicate
+	// any temporary -5 application-SSID alias peers (e.g. WA2M-5 -> WA2M-2) before planning.
+	anns, _ := s.store.NodeAnnouncements()
 	advDial := model.NormalizeCall(s.opts.AdvertiseDialCall)
-	var selfPurge []string
+
+	aliasOwners := make(map[string]string)
+	for node, rec := range anns {
+		n := model.NormalizeCall(node)
+		dc := model.NormalizeCall(rec.Announcement.DialCall)
+		if n != "" && dc != "" && dc != n {
+			aliasOwners[dc] = n
+		}
+	}
+
+	// 2. Persisted known_peers from SQLite (manual, inbound, nodes, gossip, probe).
+	var purgePeers []string
 	if recs, err := s.store.ListKnownPeers(); err == nil {
+		// First pass: learn dial_call -> canonical peer mappings from existing known_peers
+		// and check if any persisted -5 SSID entry can now resolve to a canonical parent node.
+		for _, r := range recs {
+			if r.Source == "unsupported" || r.PeerNode == localNode {
+				continue
+			}
+			dc := model.NormalizeCall(r.DialCall)
+			if dc != "" && dc != r.PeerNode && dc != advDial {
+				if _, exists := aliasOwners[dc]; !exists {
+					aliasOwners[dc] = r.PeerNode
+				}
+			}
+			if s.opts.DiscoverSSID > 0 && callSSID(r.PeerNode) == s.opts.DiscoverSSID {
+				if _, exists := aliasOwners[r.PeerNode]; !exists {
+					ne := transport.NodeEntry{Call: r.PeerNode}
+					for _, tn := range topo.Nodes {
+						if model.NormalizeCall(tn.Call) == r.PeerNode {
+							ne = tn
+							break
+						}
+					}
+					if resolved := ResolveCanonicalNodeForSSID(ne, topo, anns, s.opts.DiscoverSSID); resolved != "" && resolved != r.PeerNode && resolved != localNode {
+						aliasOwners[r.PeerNode] = resolved
+					}
+				}
+			}
+		}
+
 		for _, r := range recs {
 			if r.PeerNode == localNode || (advDial != "" && model.NormalizeCall(r.DialCall) == advDial) {
 				_ = s.store.DeleteKnownPeer(r.PeerNode)
-				selfPurge = append(selfPurge, r.PeerNode)
+				purgePeers = append(purgePeers, r.PeerNode)
 				s.log.Info("removed self-referencing peer from known_peers", "peer", r.PeerNode, "dial", r.DialCall)
 				continue
 			}
@@ -329,6 +370,35 @@ func (s *Syncer) reconcileTopology() {
 				continue
 			}
 			if r.Source == "unsupported" {
+				continue
+			}
+			if owner, isAlias := aliasOwners[r.PeerNode]; isAlias && owner != "" && owner != r.PeerNode {
+				_ = s.store.DeleteKnownPeer(r.PeerNode)
+				purgePeers = append(purgePeers, r.PeerNode)
+				s.log.Info("removed duplicate dial-alias peer from known_peers", "alias", r.PeerNode, "canonical", owner)
+				if owner != localNode {
+					if cur, exists := known[owner]; !exists {
+						known[owner] = KnownPeerInfo{
+							Call:          owner,
+							DialCall:      r.PeerNode,
+							DirectConnect: true,
+							Command:       r.Command,
+							Source:        r.Source,
+						}
+						_ = s.store.UpsertKnownPeer(store.KnownPeerRecord{
+							PeerNode:      owner,
+							DialCall:      r.PeerNode,
+							DirectConnect: true,
+							Command:       r.Command,
+							Source:        r.Source,
+							AddedAt:       now,
+						})
+					} else if cur.DialCall == "" {
+						cur.DialCall = r.PeerNode
+						cur.DirectConnect = true
+						known[owner] = cur
+					}
+				}
 				continue
 			}
 			if _, exists := known[r.PeerNode]; !exists {
@@ -344,7 +414,6 @@ func (s *Syncer) reconcileTopology() {
 	}
 
 	// 3. In-band KindNodeAnnounce gossip records.
-	anns, _ := s.store.NodeAnnouncements()
 	for node, rec := range anns {
 		if node == localNode {
 			continue
@@ -386,13 +455,13 @@ func (s *Syncer) reconcileTopology() {
 			if s.store.IsPeerUnsupported(ne.Call, now) {
 				continue
 			}
-			canonical := ResolveCanonicalNodeForSSID(ne, topo.Nodes, s.opts.DiscoverSSID)
+			canonical := ResolveCanonicalNodeForSSID(ne, topo, anns, s.opts.DiscoverSSID)
 			if canonical == localNode {
 				continue
 			}
 			// Extra guard against reflected self-SSID when advertise_dial_call wasn't configured:
 			// if the discovered -5 shares our base callsign, require a distinct remote parent node
-			// in NODES rather than falling back to the -5 itself.
+			// in NODES/ROUTES rather than falling back to the -5 itself.
 			if model.BaseCall(ne.Call) == model.BaseCall(localNode) && canonical == model.NormalizeCall(ne.Call) {
 				continue
 			}
@@ -434,7 +503,7 @@ func (s *Syncer) reconcileTopology() {
 	var toSchedule []dialTask
 
 	s.mu.Lock()
-	for _, call := range selfPurge {
+	for _, call := range purgePeers {
 		if pr, ok := s.peers[call]; ok {
 			if pr.retryTimer != nil {
 				pr.retryTimer.Stop()

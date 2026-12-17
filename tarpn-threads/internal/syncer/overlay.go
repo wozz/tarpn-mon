@@ -403,9 +403,10 @@ func isAppAlias(alias string) bool {
 }
 
 // ResolveCanonicalNodeForSSID attempts to map a discovered application SSID (e.g. "TEST7-5" or "WA2M-5")
-// to its parent node callsign (e.g. "TEST7-1" or "WA2M-2") using the local NODES table.
+// to its parent node callsign (e.g. "TEST7-1" or "WA2M-2") using received node announcements,
+// direct RF routes (R R), and the local NODES table.
 // Falls back to appEntry.Call itself if no matching parent node entry is present yet.
-func ResolveCanonicalNodeForSSID(appEntry transport.NodeEntry, nodes []transport.NodeEntry, discoverSSID int) string {
+func ResolveCanonicalNodeForSSID(appEntry transport.NodeEntry, topo transport.TopologySnapshot, announcements map[string]store.NodeAnnounceRecord, discoverSSID int) string {
 	appCall := model.NormalizeCall(appEntry.Call)
 	appVia := model.NormalizeCall(appEntry.Via)
 	base := model.BaseCall(appCall)
@@ -413,9 +414,45 @@ func ResolveCanonicalNodeForSSID(appEntry transport.NodeEntry, nodes []transport
 		return appCall
 	}
 
+	// 1. Authoritative KindNodeAnnounce match (another node explicitly advertises this DialCall).
+	for node, rec := range announcements {
+		n := model.NormalizeCall(node)
+		if n != "" && n != appCall && model.NormalizeCall(rec.Announcement.DialCall) == appCall {
+			return n
+		}
+	}
+
+	// 2. Direct 1-hop RF neighbor in local `R R` sharing the same base callsign.
 	var best string
 	bestRank := 9999
-	for _, n := range nodes {
+	for _, r := range topo.Routes {
+		c := model.NormalizeCall(r.Call)
+		if c == "" || c == appCall || model.BaseCall(c) != base {
+			continue
+		}
+		ssid := callSSID(c)
+		if ssid == discoverSSID || ssid == 9 || ssid == 10 || ssid == 11 {
+			continue
+		}
+		rank := 0
+		if ssid != 2 {
+			rank = 1 + ssid
+		}
+		if appVia != "" && c != appVia {
+			rank += 10
+		}
+		if rank < bestRank {
+			bestRank = rank
+			best = c
+		}
+	}
+	if best != "" {
+		return best
+	}
+
+	// 3. Local NetROM NODES table match (skipping application aliases & local-only apps).
+	bestRank = 9999
+	for _, n := range topo.Nodes {
 		c := model.NormalizeCall(n.Call)
 		if c == "" || c == appCall || model.BaseCall(c) != base {
 			continue

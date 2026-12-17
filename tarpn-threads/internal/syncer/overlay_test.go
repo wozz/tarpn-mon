@@ -595,7 +595,7 @@ func TestComputeOverlayPlanDiamondAlternatePathAndSameBaseCall(t *testing.T) {
 		{Call: "WA2M", Alias: "PIUSER", Via: ""},
 		{Call: "WA2M-5", Alias: "THWA2M", Via: "N2IRZ-2", Port: 2, Quality: 156},
 	}
-	if got := ResolveCanonicalNodeForSSID(bb8Nodes[2], bb8Nodes, 5); got != "WA2M-5" {
+	if got := ResolveCanonicalNodeForSSID(bb8Nodes[2], transport.TopologySnapshot{Nodes: bb8Nodes}, nil, 5); got != "WA2M-5" {
 		t.Fatalf("expected WA2M-5 NOT to resolve to local BBS WA2M-1, got %s", got)
 	}
 	// Remote N2IRZ-5 via N2IRZ-3 should resolve to N2IRZ-3 even if a local BBS N2IRZ-1 exists.
@@ -604,7 +604,7 @@ func TestComputeOverlayPlanDiamondAlternatePathAndSameBaseCall(t *testing.T) {
 		{Call: "N2IRZ-3", Alias: "SHED", Via: "N2IRZ-3", Port: 1, Quality: 200},
 		{Call: "N2IRZ-5", Alias: "THN2IRZ", Via: "N2IRZ-3", Port: 1, Quality: 180},
 	}
-	if got := ResolveCanonicalNodeForSSID(donNodes[2], donNodes, 5); got != "N2IRZ-3" {
+	if got := ResolveCanonicalNodeForSSID(donNodes[2], transport.TopologySnapshot{Nodes: donNodes}, nil, 5); got != "N2IRZ-3" {
 		t.Fatalf("expected N2IRZ-5 via N2IRZ-3 to resolve to N2IRZ-3, got %s", got)
 	}
 	// Testnet TEST7-5 via TEST6-1 should still resolve to TEST7-1 (non-BBS remote node).
@@ -612,8 +612,79 @@ func TestComputeOverlayPlanDiamondAlternatePathAndSameBaseCall(t *testing.T) {
 		{Call: "TEST7-1", Alias: "TEST7", Via: "TEST6-1", Port: 1, Quality: 170},
 		{Call: "TEST7-5", Alias: "THTEST7", Via: "TEST6-1", Port: 1, Quality: 170},
 	}
-	if got := ResolveCanonicalNodeForSSID(testNodes[1], testNodes, 5); got != "TEST7-1" {
+	if got := ResolveCanonicalNodeForSSID(testNodes[1], transport.TopologySnapshot{Nodes: testNodes}, nil, 5); got != "TEST7-1" {
 		t.Fatalf("expected TEST7-5 to resolve to TEST7-1, got %s", got)
+	}
+	// Direct RF route (R R) resolves WA2M-5 -> WA2M-2 even when WA2M-2 is not in NODES yet!
+	routeOnlyTopo := transport.TopologySnapshot{
+		Routes: []transport.RouteEntry{{Call: "WA2M-2", Port: 1, Quality: 200}},
+		Nodes:  []transport.NodeEntry{{Call: "WA2M-5", Alias: "THWA2M", Via: "WA2M-2", Port: 1, Quality: 95}},
+	}
+	if got := ResolveCanonicalNodeForSSID(routeOnlyTopo.Nodes[0], routeOnlyTopo, nil, 5); got != "WA2M-2" {
+		t.Fatalf("expected WA2M-5 to resolve to direct route WA2M-2, got %s", got)
+	}
+	// Authoritative KindNodeAnnounce resolves WA2M-5 -> WA2M-2 even with empty Routes/Nodes.
+	wa2mAnn := map[string]store.NodeAnnounceRecord{
+		"WA2M-2": {Node: "WA2M-2", Announcement: model.NodeAnnouncement{DialCall: "WA2M-5", DirectConnect: true}},
+	}
+	if got := ResolveCanonicalNodeForSSID(transport.NodeEntry{Call: "WA2M-5"}, transport.TopologySnapshot{}, wa2mAnn, 5); got != "WA2M-2" {
+		t.Fatalf("expected WA2M-5 to resolve via KindNodeAnnounce to WA2M-2, got %s", got)
+	}
+}
+
+func TestDuplicateDialAliasPeerPurgedOnReconcile(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "ko4qjf.db"), "KO4QJF-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Pre-seed the exact duplicate-peer state observed on KO4QJF-2 / N2IRZ-2:
+	// both canonical WA2M-2 and duplicate alias WA2M-5 exist in known_peers.
+	_ = st.UpsertKnownPeer(store.KnownPeerRecord{
+		PeerNode: "WA2M-2", Command: "TCHAT", Source: "probe", AddedAt: time.Now().Unix(),
+	})
+	_ = st.UpsertKnownPeer(store.KnownPeerRecord{
+		PeerNode: "WA2M-5", DialCall: "WA2M-5", DirectConnect: true, Source: "nodes", AddedAt: time.Now().Unix(),
+	})
+
+	net := transport.NewMemNetwork()
+	net.SetTopology("KO4QJF-2", transport.TopologySnapshot{
+		Routes: []transport.RouteEntry{{Call: "WA2M-2", Port: 1, Quality: 200}},
+		Nodes: []transport.NodeEntry{
+			{Call: "WA2M-1", Alias: "BBS", Via: "WA2M-2", Port: 1, Quality: 50},
+			{Call: "WA2M-5", Alias: "THWA2M", Via: "WA2M-2", Port: 1, Quality: 95},
+		},
+	})
+
+	sy := New(st, net.NodeTransport("KO4QJF-2"), nil, Options{
+		DiscoveryMode:        DiscoveryModeAuto,
+		DiscoverSSID:         5,
+		ProbeDirectNeighbors: boolPtr(false),
+		TopologyInterval:     100 * time.Millisecond,
+		InitialBackoff:       100 * time.Millisecond,
+		SyncOnStartup:        false,
+	}, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := sy.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer sy.Stop()
+
+	time.Sleep(250 * time.Millisecond)
+
+	peers := sy.Status()
+	if len(peers) != 1 || peers[0].Call != "WA2M-2" || peers[0].Mode != "l2" {
+		t.Fatalf("expected only single deduplicated WA2M-2 L2 peer (WA2M-5 purged), got %+v", peers)
+	}
+	recs, _ := st.ListKnownPeers()
+	for _, r := range recs {
+		if r.PeerNode == "WA2M-5" {
+			t.Fatalf("expected duplicate alias WA2M-5 deleted from known_peers DB, still present: %+v", r)
+		}
 	}
 }
 

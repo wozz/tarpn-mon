@@ -725,7 +725,9 @@ func (s *Syncer) startOutbound(call string) {
 	s.mu.Unlock()
 	if err != nil {
 		syncErr = err
-		s.log.Debug("outbound dial failed", "peer", call, "err", err)
+		if !errors.Is(err, context.Canceled) {
+			s.log.Info("outbound dial failed", "peer", call, "dial", cfg.DialCall, "mode", cfg.Mode, "port", cfg.Port, "err", err)
+		}
 		return
 	}
 	dialSucceeded = true
@@ -733,7 +735,7 @@ func (s *Syncer) startOutbound(call string) {
 
 	txBytes, rxBytes, syncErr = s.runInitiatorSession(sessCtx, call, pr, conn)
 	if syncErr != nil && !errors.Is(syncErr, context.Canceled) {
-		s.log.Debug("initiator session ended with error", "peer", call, "err", syncErr)
+		s.log.Info("initiator session ended with error", "peer", call, "tx", txBytes, "rx", rxBytes, "err", syncErr)
 	}
 }
 
@@ -781,7 +783,9 @@ func (s *Syncer) handleInbound(conn transport.Conn) {
 	f, rx, err := conn.ReadFrame(readCtx)
 	cancel()
 	if err != nil {
-		s.log.Debug("inbound initial HELLO read failed", "peer_hint", conn.PeerHint(), "err", err)
+		if !errors.Is(err, context.Canceled) {
+			s.log.Info("inbound initial HELLO read failed", "peer_hint", conn.PeerHint(), "err", err)
+		}
 		return
 	}
 	if f.Type != wire.FrameHello || f.Hello == nil {
@@ -835,8 +839,9 @@ func (s *Syncer) handleInbound(conn transport.Conn) {
 				s.mu.Unlock()
 				_, _ = conn.WriteFrame(sessCtx, wire.Frame{
 					Type: wire.FrameErr,
-					Err:  &wire.ErrFrame{Code: wire.ErrCodeBusy, Message: "session active"},
+					Err:  &wire.ErrFrame{Code: wire.ErrCodeBusy, Message: fmt.Sprintf("session active (%s)", s.store.LocalNode())},
 				}, 0)
+				s.log.Info("rejected duplicate inbound session (already active)", "peer", peerCall, "peer_hint", conn.PeerHint())
 				return
 			}
 		}
@@ -903,8 +908,8 @@ func (s *Syncer) handleInbound(conn transport.Conn) {
 	txBytes += txAdd
 	rxBytes += rxAdd
 	syncErr = err
-	if syncErr != nil {
-		s.log.Debug("responder session ended with error", "peer", peerCall, "tx", txBytes, "rx", rxBytes, "err", syncErr)
+	if syncErr != nil && !errors.Is(syncErr, context.Canceled) {
+		s.log.Info("responder session ended with error", "peer", peerCall, "tx", txBytes, "rx", rxBytes, "err", syncErr)
 	} else {
 		s.log.Debug("responder session finished cleanly", "peer", peerCall, "tx", txBytes, "rx", rxBytes)
 	}
@@ -957,6 +962,16 @@ func (s *Syncer) runInitiatorSession(ctx context.Context, peer string, pr *peerR
 		case wire.FrameBye:
 			return 0, false, errPeerBye
 		case wire.FrameErr:
+			if resp.Err.Code == wire.ErrCodeBusy {
+				if l := strings.LastIndexByte(resp.Err.Message, '('); l >= 0 {
+					if r := strings.LastIndexByte(resp.Err.Message, ')'); r > l+1 {
+						remoteNode := model.NormalizeCall(resp.Err.Message[l+1 : r])
+						if remoteNode != "" && remoteNode != peer && remoteNode != s.store.LocalNode() {
+							s.onRemoteIdentityLearned(peer, remoteNode, pr.cfg)
+						}
+					}
+				}
+			}
 			return 0, false, fmt.Errorf("peer error %d: %s", resp.Err.Code, resp.Err.Message)
 		case wire.FrameOK:
 			remoteNode := model.NormalizeCall(resp.OK.Node)
