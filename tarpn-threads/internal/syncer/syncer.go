@@ -67,7 +67,7 @@ func DefaultOptions() Options {
 		BatchPause:           500 * time.Millisecond,
 		GlareDelay:             15 * time.Second,
 		InitialBackoff:         30 * time.Second,
-		MaxBackoff:             15 * time.Minute,
+		MaxBackoff:             60 * time.Minute,
 		ReadTimeout:            240 * time.Second,
 		LiveWindowSec:          1800,
 		SyncMaxAgeSec:          7 * 24 * 3600,
@@ -387,7 +387,7 @@ func (s *Syncer) TriggerSync(peerCall string) {
 
 	for _, p := range targets {
 		_ = s.store.MarkPeerDirty(p, true)
-		s.nudgeOrDial(p, 0)
+		s.nudgeOrDial(p, 0, true)
 	}
 }
 
@@ -523,11 +523,11 @@ func (s *Syncer) notifyPeersOfNewData(excludePeer string, coalesce time.Duration
 			continue
 		}
 		_ = s.store.MarkPeerDirty(call, true)
-		s.nudgeOrDial(call, coalesce)
+		s.nudgeOrDial(call, coalesce, false)
 	}
 }
 
-func (s *Syncer) nudgeOrDial(call string, delay time.Duration) {
+func (s *Syncer) nudgeOrDial(call string, delay time.Duration, force bool) {
 	s.mu.Lock()
 	pr, ok := s.peers[call]
 	if !ok {
@@ -539,6 +539,14 @@ func (s *Syncer) nudgeOrDial(call string, delay time.Duration) {
 		case pr.nudgeCh <- struct{}{}:
 		default:
 		}
+		s.mu.Unlock()
+		return
+	}
+	if force {
+		pr.backoff = s.opts.InitialBackoff
+	} else if pr.consecFails > 0 && pr.retryTimer != nil {
+		// Peer is already marked dirty and waiting on exponential backoff; do not
+		// cancel its backoff timer and re-hammer a failing RF link on every new chat line.
 		s.mu.Unlock()
 		return
 	}

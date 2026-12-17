@@ -8,7 +8,7 @@
 set -euo pipefail
 
 BASE_URL="${TARPN_THREADS_BASE_URL:-https://static.gapkt.net}"
-DEFAULT_VERSION="threads-v0.1.11"
+DEFAULT_VERSION="threads-v0.1.12"
 VERSION="${TARPN_THREADS_VERSION:-${DEFAULT_VERSION}}"
 
 # Respect --base-url / --version CLI flags while forwarding "$@" intact.

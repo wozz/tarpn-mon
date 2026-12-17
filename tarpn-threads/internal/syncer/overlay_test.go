@@ -923,4 +923,29 @@ func TestPassiveMonitorDoesNotBypassBackoffOnMarginalLink(t *testing.T) {
 	if backoff < 20*time.Second {
 		t.Fatalf("expected exponential backoff (>=20s) to stay intact, got %v", backoff)
 	}
+
+	// Posting additional local chat while N2IRZ-2 is already waiting on backoff MUST NOT
+	// cancel its retryTimer and re-dial immediately!
+	for i := 0; i < 3; i++ {
+		if _, err := syA.PostLocalMessage("WA2M", "chatting with other healthy peers", "", nil, nil, model.KindChat, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(120 * time.Millisecond)
+	syA.mu.Lock()
+	failsAfterChat := pr.consecFails
+	syA.mu.Unlock()
+	if failsAfterChat != 1 {
+		t.Fatalf("expected new chat NOT to cancel failing peer backoff (still 1 fail), got %d", failsAfterChat)
+	}
+
+	// Manual TriggerSync MUST still override backoff and attempt immediately!
+	syA.TriggerSync("N2IRZ-2")
+	time.Sleep(120 * time.Millisecond)
+	syA.mu.Lock()
+	failsAfterManual := pr.consecFails
+	syA.mu.Unlock()
+	if failsAfterManual != 2 {
+		t.Fatalf("expected manual TriggerSync to override backoff (2 fails), got %d", failsAfterManual)
+	}
 }
